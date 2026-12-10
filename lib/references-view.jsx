@@ -36,6 +36,13 @@ function getOppositeSplit(split) {
   return { left: "right", right: "left", up: "down", down: "up" }[split];
 }
 
+const previewSibling = {
+  left: "findLeftmostSibling",
+  right: "findRightmostSibling",
+  up: "findTopmostSibling",
+  down: "findBottommostSibling",
+};
+
 // One reference: the 1-based line number and a preview of the buffer line with
 // the matched segment highlighted.
 const linePreview = require("./line-preview");
@@ -218,6 +225,7 @@ module.exports = class ReferencesView {
     this.destroyed = false;
     this.revision = 0;
     this.refreshRequest = null;
+    this.referenceOpen = null;
     // Whether the next lookup may reuse this panel; toggled by the pin button.
     this.overridable = context.presentationState?.overridable ?? true;
     this.activeNavigationIndex = context.presentationState?.activeNavigationIndex ?? -1;
@@ -297,7 +305,7 @@ module.exports = class ReferencesView {
         }),
         "core:confirm": (event) => {
           event.stopPropagation();
-          this.confirmActive();
+          return this.confirmActive();
         },
         "core:copy": () => this.copyActiveLine(),
       }),
@@ -312,6 +320,7 @@ module.exports = class ReferencesView {
   trackMarker(marker) {
     if (marker === this.marker) return;
     this.revision++;
+    this.referenceOpen?.abort();
     this.markerSubscriptions?.dispose();
     if (this.marker && !this.marker.isDestroyed()) this.marker.destroy();
     this.marker = marker;
@@ -328,6 +337,7 @@ module.exports = class ReferencesView {
 
   async update({ references, symbolName }) {
     if (this.destroyed) return;
+    const navigation = this.referenceOpen;
     let changed = false;
     if (references && references !== this.references) {
       this.revision++;
@@ -346,12 +356,16 @@ module.exports = class ReferencesView {
       this.emitter.emit("did-change-title");
       changed = true;
     }
-    return changed ? etch.update(this) : Promise.resolve();
+    if (changed) {
+      navigation?.abort();
+      return etch.update(this);
+    }
   }
 
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.referenceOpen?.abort();
     this.refreshRequest = null;
     this.initialScrollGeneration = (this.initialScrollGeneration || 0) + 1;
     if (this.initialScrollFrame != null)
@@ -368,6 +382,7 @@ module.exports = class ReferencesView {
 
   close() {
     if (this.destroyed) return;
+    this.referenceOpen?.abort();
     const pane = lumine.workspace.paneForItem(this);
     if (pane) {
       pane.destroyItem(this, true);
@@ -651,7 +666,7 @@ module.exports = class ReferencesView {
     if (element.matches(".path-row")) {
       return this.toggleGroup(this.activeNavigationIndex);
     }
-    this.openReference(element.dataset.filePath, element.dataset.range);
+    return this.openReference(element.dataset.filePath, element.dataset.range);
   }
 
   toggleGroup(navigationIndex) {
@@ -708,23 +723,100 @@ module.exports = class ReferencesView {
     event.preventDefault();
   }
 
-  // Bring the user to a reference, reusing an existing editor when possible.
+  referenceDestination(filePath, pane, window) {
+    const workspace = lumine.workspace;
+    const center = window.getEditorContainer();
+    const existing = center
+      .getPanes()
+      .find((candidate) => workspace.isTextEditor(candidate.itemForURI(filePath)));
+    if (existing) return { pane: existing };
+
+    const anchor = pane.getContainer() === center ? pane : center.getActivePane();
+    const split = getOppositeSplit(this.splitDirection);
+    if (!split) return { pane: anchor };
+    const sibling = anchor[previewSibling[split]]();
+    return sibling === anchor ? { pane: anchor, split } : { pane: sibling };
+  }
+
+  // Bring the user to a reference, reusing an existing editor in this window.
   async openReference(filePath, rangeSpec) {
     const references = this.groupedReferences.get(filePath);
     if (this.destroyed || !references?.length) return;
     const reference = references.find((ref) => ref.range.toString() === rangeSpec) ?? references[0];
     const { range } = reference;
-    lumine.scrollbars.reveal(this.refs.results);
-    const editor = await lumine.workspace.open(filePath, {
-      pending: true,
-      searchAllPanes: true,
-      split: getOppositeSplit(this.splitDirection),
-    });
-    if (!lumine.workspace.isTextEditor(editor)) return;
-    // Reveal the row of the result if it happens to be folded.
-    editor.unfoldBufferRow(range.start.row);
-    editor.getLastSelection().setBufferRange(range, { flash: true, autoscroll: false });
-    editor.scrollToZone();
+    const workspace = lumine.workspace;
+    const pane = workspace.paneForItem(this);
+    const window = pane?.getContainer()?.getWindow();
+    if (!window || pane.isDestroyed() || window.isDestroyed()) return;
+    const { pane: destination, split } = this.referenceDestination(filePath, pane, window);
+    if (destination.isDestroyed()) return;
+
+    const revision = this.revision;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const previous = this.referenceOpen;
+    this.referenceOpen = controller;
+    const current = () =>
+      this.referenceOpen === controller &&
+      !signal.aborted &&
+      !this.destroyed &&
+      this.revision === revision &&
+      !pane.isDestroyed() &&
+      !window.isDestroyed() &&
+      !destination.isDestroyed() &&
+      pane.getContainer()?.getWindow() === window &&
+      destination.getContainer()?.getWindow() === window &&
+      workspace.paneForItem(this) === pane;
+    const abort = () => controller.abort();
+    const subscriptions = new CompositeDisposable(
+      pane.onDidRemoveItem(({ item }) => {
+        if (item === this) abort();
+      }),
+      pane.onDidChangeWindow(abort),
+      pane.onWillDestroy(abort),
+      window.onWillDestroy(abort),
+    );
+    if (destination !== pane) {
+      subscriptions.add(destination.onDidChangeWindow(abort), destination.onWillDestroy(abort));
+    }
+    const finish = () => {
+      if (this.referenceOpen === controller) this.referenceOpen = null;
+      signal.removeEventListener("abort", finish);
+      subscriptions.dispose();
+    };
+    signal.addEventListener("abort", finish, { once: true });
+
+    try {
+      previous?.abort();
+      if (!current()) return;
+      lumine.scrollbars.reveal(this.refs.results);
+      if (!current()) return;
+      const editor = await workspace.open(filePath, {
+        pane: destination,
+        pending: true,
+        split,
+        signal,
+      });
+      if (!workspace.isTextEditor(editor)) return;
+      const canReveal = () =>
+        current() &&
+        !editor.isDestroyed() &&
+        workspace.paneForItem(editor)?.getContainer()?.getWindow() === window;
+      if (!canReveal()) return;
+      editor.unfoldBufferRow(range.start.row);
+      if (!canReveal()) return;
+      editor.getLastSelection().setBufferRange(range, { flash: true, autoscroll: false });
+      if (canReveal()) editor.scrollToZone();
+    } catch (error) {
+      if (current()) {
+        lumine.notifications.addError("Unable to open the reference", {
+          detail: error.message,
+          dismissable: true,
+        });
+      }
+    } finally {
+      finish();
+    }
   }
 
   togglePinned() {

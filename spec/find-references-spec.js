@@ -583,6 +583,13 @@ describe("find-references", () => {
       return getPanel();
     }
 
+    function selectReference(panel, filePath) {
+      const row = Array.from(panel.element.querySelectorAll(".match-row")).find(
+        (candidate) => candidate.dataset.filePath === filePath,
+      );
+      panel.activeNavigationIndex = Number(row.dataset.navigationIndex);
+    }
+
     it("renders grouped results and opens a reference on click", async () => {
       editor.setCursorBufferPosition([2, 2]);
       const panel = await showPanel();
@@ -655,6 +662,103 @@ describe("find-references", () => {
             [0, 5],
           ]),
       ).toBe(true);
+    });
+
+    it("opens a reference in the detached results window and reuses its open editor", async () => {
+      jasmine.useRealClock();
+      const workspace = lumine.workspace;
+      const panel = await showPanel();
+      const mainWindow = workspace.getMainWindow();
+      const mainPane = workspace.paneForItem(editor);
+      const original = mainPane.itemForURI(betaPath);
+      const detached = await workspace.openEditorWindow({ show: false });
+      const previousSplit = lumine.config.get("find-references.splitDirection");
+      try {
+        const destination = detached.getEditorContainer().getActivePane();
+        await workspace.movePaneItem(panel, { targetPane: destination });
+        mainPane.activateItem(editor);
+        mainPane.activate();
+        expect(workspace.getActivePane().getContainer().getWindow()).toBe(mainWindow);
+
+        selectReference(panel, betaPath);
+        await lumine.commands.dispatch(panel.element, "core:confirm");
+        const opened = destination.itemForURI(betaPath);
+        expect(workspace.isTextEditor(opened)).toBe(true);
+        expect(opened).not.toBe(original);
+        expect(opened.getSelectedText()).toBe("hello");
+        expect(mainPane.itemForURI(betaPath)).toBe(original);
+
+        lumine.config.set("find-references.splitDirection", "right");
+        await lumine.commands.dispatch(panel.element, "core:confirm");
+        expect(detached.getEditorContainer().getPanes()).toEqual([destination]);
+        expect(destination.itemForURI(betaPath)).toBe(opened);
+      } finally {
+        lumine.config.set("find-references.splitDirection", previousSplit);
+        await workspace.discardEditorWindows();
+      }
+    });
+
+    for (const retirement of ["close", "move", "replace the results"]) {
+      it(`cancels a held reference open when the results ${retirement}`, async () => {
+        const workspace = lumine.workspace;
+        const panel = await showPanel();
+        selectReference(panel, betaPath);
+        const pane = workspace.paneForItem(panel);
+        let release;
+        const open = spyOn(workspace, "open").and.callFake(
+          () => new Promise((resolve) => (release = resolve)),
+        );
+        const unfold = spyOn(editor, "unfoldBufferRow");
+        const select = spyOn(editor.getLastSelection(), "setBufferRange");
+        const scroll = spyOn(editor, "scrollToZone");
+        const opening = lumine.commands.dispatch(panel.element, "core:confirm");
+        const { signal } = open.calls.mostRecent().args[1];
+        expect(signal.aborted).toBeFalse();
+        try {
+          if (retirement === "close") await pane.destroyItem(panel, true);
+          else if (retirement === "move")
+            await workspace.movePaneItem(panel, { splitDirection: "right" });
+          else await panel.update({ references: panel.references.slice() });
+          expect(signal.aborted).toBeTrue();
+        } finally {
+          release(editor);
+          await opening;
+        }
+        expect(unfold).not.toHaveBeenCalled();
+        expect(select).not.toHaveBeenCalled();
+        expect(scroll).not.toHaveBeenCalled();
+      });
+    }
+
+    it("does not apply an older confirmation once a new reference is requested", async () => {
+      const panel = await showPanel();
+      const pending = [];
+      spyOn(lumine.workspace, "open").and.callFake(
+        (filePath, { signal }) =>
+          new Promise((resolve) => pending.push({ resolve, signal, filePath })),
+      );
+      const select = spyOn(editor.getLastSelection(), "setBufferRange").and.callThrough();
+      selectReference(panel, betaPath);
+      const older = lumine.commands.dispatch(panel.element, "core:confirm");
+      selectReference(panel, alphaPath);
+      const newer = lumine.commands.dispatch(panel.element, "core:confirm");
+      expect(pending.map(({ filePath }) => filePath)).toEqual([betaPath, alphaPath]);
+      expect(pending[0].signal.aborted).toBeTrue();
+      expect(pending[1].signal.aborted).toBeFalse();
+
+      pending[0].resolve(editor);
+      await older;
+      expect(select).not.toHaveBeenCalled();
+      pending[1].resolve(editor);
+      await newer;
+      expect(select).toHaveBeenCalledTimes(1);
+      expect(
+        editor.getSelectedBufferRange().isEqual([
+          [0, 0],
+          [0, 5],
+        ]),
+      ).toBeTrue();
+      expect(editor.getSelectedText()).toBe("hello");
     });
 
     it("reveals the results once for each handled boundary command without scrolling", async () => {
