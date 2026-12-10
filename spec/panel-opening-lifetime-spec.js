@@ -38,6 +38,47 @@ describe("Reference panel opening ownership", () => {
   const request = (manager, editor) =>
     manager.requestReferencesForPanel({ target: editor.getElement() });
 
+  for (const returnToOrigin of [false, true]) {
+    it(`discards delayed panel results after the source moves${returnToOrigin ? " away and back" : " to another window"}`, async () => {
+      jasmine.useRealClock();
+      const workspace = lumine.workspace;
+      const origin = workspace.paneForItem(editor);
+      const detached = await workspace.openEditorWindow({ show: false });
+      const destination = detached.getEditorContainer().getActivePane();
+      const entered = Promise.withResolvers();
+      const result = Promise.withResolvers();
+      lease.dispose();
+      lease = manager.addProvider({
+        isEditorSupported: () => true,
+        findReferences: () => {
+          entered.resolve();
+          return result.promise;
+        },
+      });
+      const open = spyOn(workspace, "open").and.callThrough();
+      const pending = lumine.commands.dispatch(editor.getElement(), "find-references:show-panel");
+      try {
+        await entered.promise;
+        await workspace.movePaneItem(editor, { targetPane: destination });
+        expect(workspace.paneForItem(editor)).toBe(destination);
+        if (returnToOrigin) {
+          await workspace.movePaneItem(editor, { targetPane: origin });
+          expect(workspace.paneForItem(editor)).toBe(origin);
+        }
+        result.resolve({ symbolName: "obsolete", references: [] });
+        await pending;
+        expect(open).not.toHaveBeenCalled();
+        expect(View.instances.size).toBe(0);
+        expect(View.pendingContexts.size).toBe(0);
+        expect(manager.pendingPanelMarkers.size).toBe(0);
+      } finally {
+        result.resolve(null);
+        await pending;
+        await workspace.discardEditorWindows();
+      }
+    });
+  }
+
   it("reports a rejected new opening and releases its pending context and origin marker", async () => {
     let marker;
     spyOn(lumine.workspace, "open").and.callFake(async (uri) => {
