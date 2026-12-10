@@ -725,6 +725,55 @@ describe("find-references", () => {
       }
     });
 
+    it("cancels a late reference when the user has activated another pane", async () => {
+      jasmine.useRealClock();
+      const workspace = lumine.workspace;
+      const panel = await showPanel();
+      const origin = workspace.paneForItem(panel);
+      const preview = origin.itemForURI(betaPath);
+      const elsewhere = origin.splitRight({ activate: false });
+      const other = workspace.buildTextEditor();
+      elsewhere.activateItem(other);
+      const target = path.join(tempDir, "delayed-reference.js");
+      const { range } = panel.references.find((reference) => reference.path === betaPath);
+      fs.writeFileSync(target, "first line\nuse hello here\n");
+      await panel.update({ references: [{ path: target, range }] });
+      selectReference(panel, target);
+      const previousPending = lumine.config.get("core.allowPendingPaneItems");
+      lumine.config.set("core.allowPendingPaneItems", true);
+      origin.setPendingItem(preview);
+      origin.activate();
+      const opened = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      const openTextFile = workspace.openTextFile.bind(workspace);
+      spyOn(workspace, "openTextFile").and.callFake(async (uri, ...args) => {
+        if (uri === target) {
+          opened.resolve();
+          await release.promise;
+        }
+        return openTextFile(uri, ...args);
+      });
+      let confirmation;
+      try {
+        confirmation = lumine.commands.dispatch(panel.element, "core:confirm");
+        await opened.promise;
+        elsewhere.activate();
+        release.resolve();
+        await confirmation;
+
+        expect(origin.itemForURI(target)).toBeUndefined();
+        expect(origin.getPendingItem()).toBe(preview);
+        expect(origin.itemForURI(betaPath)).toBe(preview);
+        expect(origin.getActiveItem()).toBe(panel);
+        expect(elsewhere.getActiveItem()).toBe(other);
+        expect(workspace.getActivePane()).toBe(elsewhere);
+      } finally {
+        release.resolve();
+        await confirmation;
+        lumine.config.set("core.allowPendingPaneItems", previousPending);
+      }
+    });
+
     for (const retirement of ["close", "move", "replace the results"]) {
       it(`cancels a held reference open when the results ${retirement}`, async () => {
         const workspace = lumine.workspace;

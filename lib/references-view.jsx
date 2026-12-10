@@ -749,7 +749,9 @@ module.exports = class ReferencesView {
       anchor.getContainer()?.getWindow() === window &&
       workspace.paneForItem(this) === pane;
     const abort = () => controller.abort();
+    const activation = workspace.capturePaneActivation(pane);
     const subscriptions = new CompositeDisposable(
+      activation,
       pane.onDidRemoveItem(({ item }) => {
         if (item === this) abort();
       }),
@@ -779,6 +781,7 @@ module.exports = class ReferencesView {
         reuseSplitSibling: true,
         opener: "text-editor",
         pending: true,
+        activation,
         signal,
       });
       if (!workspace.isTextEditor(editor)) return;
