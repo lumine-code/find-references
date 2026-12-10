@@ -82,6 +82,71 @@ describe("find-references preview buffer ownership", () => {
     return panel;
   }
 
+  it("keeps the replacement editor's results when the previous refresh replies late", async () => {
+    const result = deferred();
+    const find = jasmine.createSpy("find references").and.returnValue(result.promise);
+    const manager = { findReferencesAtPosition: find };
+    const panel = createPanel([betaPath], manager);
+    const originalMarker = panel.marker;
+    const refresh = panel.refresh();
+    let replacement;
+    try {
+      expect(find).toHaveBeenCalledOnceWith(editor, originalMarker.getBufferRange().start);
+      replacement = await lumine.workspace.open(gammaPath);
+      const marker = replacement.markBufferRange([
+        [0, 0],
+        [0, 4],
+      ]);
+      const current = references(gammaPath);
+      View.setReferences(panel.uri, {
+        editor: replacement,
+        marker,
+        references: current,
+        symbolName: "replacement",
+      });
+
+      result.resolve({ references: references(betaPath), symbolName: "stale" });
+      await refresh;
+
+      expect(originalMarker.isDestroyed()).toBe(true);
+      expect(panel.editor).toBe(replacement);
+      expect(panel.marker).toBe(marker);
+      expect(panel.references).toBe(current);
+      expect(panel.symbolName).toBe("replacement");
+    } finally {
+      result.resolve(null);
+      await Promise.allSettled([refresh]);
+    }
+  });
+
+  it("keeps the current rows until the latest overlapping refresh returns", async () => {
+    const older = deferred();
+    const newer = deferred();
+    const find = jasmine
+      .createSpy("find references")
+      .and.returnValues(older.promise, newer.promise);
+    const panel = createPanel([betaPath], { findReferencesAtPosition: find });
+    const initial = panel.references;
+    const first = panel.refresh();
+    const second = panel.refresh();
+    try {
+      older.resolve({ references: references(gammaPath), symbolName: "early result" });
+      await first;
+      expect(panel.references).toBe(initial);
+      expect(panel.symbolName).toBe("alpha");
+
+      const current = references(gammaPath);
+      newer.resolve({ references: current, symbolName: "latest result" });
+      await second;
+      expect(panel.references).toBe(current);
+      expect(panel.symbolName).toBe("latest result");
+    } finally {
+      older.resolve(null);
+      newer.resolve(null);
+      await Promise.allSettled([first, second]);
+    }
+  });
+
   it("destroys a real owned load that completes after the preview closes", async () => {
     const gate = deferred();
     hold.set(betaPath, gate);

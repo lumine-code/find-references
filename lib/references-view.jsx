@@ -190,6 +190,7 @@ module.exports = class ReferencesView {
     if (instance) {
       // The panel exists, so it updates directly; a fresh marker replaces the
       // tracked position.
+      instance.refreshRequest = null;
       instance.trackMarker(context.marker);
       instance.editor = context.editor;
       instance.update(context);
@@ -216,6 +217,7 @@ module.exports = class ReferencesView {
 
     this.destroyed = false;
     this.revision = 0;
+    this.refreshRequest = null;
     // Whether the next lookup may reuse this panel; toggled by the pin button.
     this.overridable = context.presentationState?.overridable ?? true;
     this.activeNavigationIndex = context.presentationState?.activeNavigationIndex ?? -1;
@@ -350,6 +352,7 @@ module.exports = class ReferencesView {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.refreshRequest = null;
     this.initialScrollGeneration = (this.initialScrollGeneration || 0) + 1;
     if (this.initialScrollFrame != null)
       this.initialScrollWindow.cancelAnimationFrame(this.initialScrollFrame);
@@ -572,13 +575,27 @@ module.exports = class ReferencesView {
   }
 
   async refresh() {
-    if (this.destroyed) return;
-    const result = await this.manager.findReferencesAtPosition(
-      this.editor,
-      this.marker.getBufferRange().start,
-    );
-    if (!result || this.destroyed) return;
-    await this.update(result);
+    const { editor, marker } = this;
+    if (this.destroyed || !marker || marker.isDestroyed() || !marker.isValid()) return;
+    const position = marker.getBufferRange().start;
+    const request = (this.refreshRequest = {});
+    try {
+      const result = await this.manager.findReferencesAtPosition(editor, position);
+      if (
+        !result ||
+        this.destroyed ||
+        this.refreshRequest !== request ||
+        this.editor !== editor ||
+        this.marker !== marker ||
+        marker.isDestroyed() ||
+        !marker.isValid() ||
+        !marker.getBufferRange().start.isEqual(position)
+      )
+        return;
+      await this.update(result);
+    } finally {
+      if (this.refreshRequest === request) this.refreshRequest = null;
+    }
   }
 
   // NAVIGATION
