@@ -38,6 +38,59 @@ describe("Reference panel opening ownership", () => {
   const request = (manager, editor) =>
     manager.requestReferencesForPanel({ target: editor.getElement() });
 
+  it("preserves a detached panel while reusing unpinned results in the invoking window", async () => {
+    jasmine.useRealClock();
+    const workspace = lumine.workspace;
+    const detached = await workspace.openEditorWindow({ show: false });
+    const detachedPane = detached.getEditorContainer().getActivePane();
+    const otherEditor = workspace.buildTextEditor();
+    otherEditor.setGrammar(editor.getGrammar());
+    otherEditor.setText("detached symbol\n");
+    detachedPane.activateItem(otherEditor);
+    const entered = Promise.withResolvers();
+    const result = Promise.withResolvers();
+    let firstMainRequest = true;
+    lease.dispose();
+    lease = manager.addProvider({
+      isEditorSupported: () => true,
+      findReferences: (source) => {
+        if (source === otherEditor) return { symbolName: "detached", references: [] };
+        if (!firstMainRequest) return { symbolName: "main updated", references: [] };
+        firstMainRequest = false;
+        entered.resolve();
+        return result.promise;
+      },
+    });
+    let pending;
+    try {
+      const otherPanel = await request(manager, otherEditor);
+      const otherMarker = otherPanel.marker;
+      expect(workspace.paneForItem(otherPanel)).toBe(detachedPane);
+      expect(otherPanel.overridable).toBeTrue();
+
+      pending = request(manager, editor);
+      await entered.promise;
+      result.resolve({ symbolName: "main", references: [] });
+      const panel = await pending;
+      expect(panel).not.toBe(otherPanel);
+      expect(workspace.paneForItem(panel)).toBe(workspace.paneForItem(editor));
+      expect(panel.symbolName).toBe("main");
+      expect(panel.overridable).toBeTrue();
+
+      expect(await request(manager, editor)).toBe(panel);
+      expect(panel.symbolName).toBe("main updated");
+      expect(workspace.paneForItem(otherPanel)).toBe(detachedPane);
+      expect(otherPanel.editor).toBe(otherEditor);
+      expect(otherPanel.symbolName).toBe("detached");
+      expect(otherPanel.marker).toBe(otherMarker);
+      expect(otherMarker.isDestroyed()).toBeFalse();
+    } finally {
+      result.resolve(null);
+      await pending;
+      await workspace.discardEditorWindows();
+    }
+  });
+
   for (const returnToOrigin of [false, true]) {
     it(`discards delayed panel results after the source moves${returnToOrigin ? " away and back" : " to another window"}`, async () => {
       jasmine.useRealClock();
