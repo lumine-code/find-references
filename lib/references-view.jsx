@@ -36,13 +36,6 @@ function getOppositeSplit(split) {
   return { left: "right", right: "left", up: "down", down: "up" }[split];
 }
 
-const previewSibling = {
-  left: "findLeftmostSibling",
-  right: "findRightmostSibling",
-  up: "findTopmostSibling",
-  down: "findBottommostSibling",
-};
-
 // One reference: the 1-based line number and a preview of the buffer line with
 // the matched segment highlighted.
 const linePreview = require("./line-preview");
@@ -723,21 +716,6 @@ module.exports = class ReferencesView {
     event.preventDefault();
   }
 
-  referenceDestination(filePath, pane, window) {
-    const workspace = lumine.workspace;
-    const center = window.getEditorContainer();
-    const existing = center
-      .getPanes()
-      .find((candidate) => workspace.isTextEditor(candidate.itemForURI(filePath)));
-    if (existing) return { pane: existing };
-
-    const anchor = pane.getContainer() === center ? pane : center.getActivePane();
-    const split = getOppositeSplit(this.splitDirection);
-    if (!split) return { pane: anchor };
-    const sibling = anchor[previewSibling[split]]();
-    return sibling === anchor ? { pane: anchor, split } : { pane: sibling };
-  }
-
   // Bring the user to a reference, reusing an existing editor in this window.
   async openReference(filePath, rangeSpec) {
     const references = this.groupedReferences.get(filePath);
@@ -746,11 +724,14 @@ module.exports = class ReferencesView {
     const { range } = reference;
     const workspace = lumine.workspace;
     const pane = workspace.paneForItem(this);
-    const window = pane?.getContainer()?.getWindow();
+    const container = pane?.getContainer();
+    const window = container?.getWindow();
     if (!window || pane.isDestroyed() || window.isDestroyed()) return;
-    const { pane: destination, split } = this.referenceDestination(filePath, pane, window);
-    if (destination.isDestroyed()) return;
+    const center = window.getEditorContainer();
+    const anchor = container === center ? pane : center.getActivePane();
+    if (!anchor || anchor.isDestroyed()) return;
 
+    const split = getOppositeSplit(this.splitDirection);
     const revision = this.revision;
     const controller = new AbortController();
     const { signal } = controller;
@@ -763,9 +744,9 @@ module.exports = class ReferencesView {
       this.revision === revision &&
       !pane.isDestroyed() &&
       !window.isDestroyed() &&
-      !destination.isDestroyed() &&
+      !anchor.isDestroyed() &&
       pane.getContainer()?.getWindow() === window &&
-      destination.getContainer()?.getWindow() === window &&
+      anchor.getContainer()?.getWindow() === window &&
       workspace.paneForItem(this) === pane;
     const abort = () => controller.abort();
     const subscriptions = new CompositeDisposable(
@@ -776,8 +757,8 @@ module.exports = class ReferencesView {
       pane.onWillDestroy(abort),
       window.onWillDestroy(abort),
     );
-    if (destination !== pane) {
-      subscriptions.add(destination.onDidChangeWindow(abort), destination.onWillDestroy(abort));
+    if (anchor !== pane) {
+      subscriptions.add(anchor.onDidChangeWindow(abort), anchor.onWillDestroy(abort));
     }
     const finish = () => {
       if (this.referenceOpen === controller) this.referenceOpen = null;
@@ -792,9 +773,12 @@ module.exports = class ReferencesView {
       lumine.scrollbars.reveal(this.refs.results);
       if (!current()) return;
       const editor = await workspace.open(filePath, {
-        pane: destination,
-        pending: true,
+        pane: anchor,
+        searchAllPanes: "window",
         split,
+        reuseSplitSibling: true,
+        opener: "text-editor",
+        pending: true,
         signal,
       });
       if (!workspace.isTextEditor(editor)) return;

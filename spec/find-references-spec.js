@@ -698,6 +698,33 @@ describe("find-references", () => {
       }
     });
 
+    it("opens an unopened reference in the existing opposite sibling", async () => {
+      jasmine.useRealClock();
+      const workspace = lumine.workspace;
+      const previousSplit = lumine.config.get("find-references.splitDirection");
+      try {
+        lumine.config.set("find-references.splitDirection", "right");
+        const source = workspace.paneForItem(editor);
+        const panel = await showPanel();
+        const panelPane = workspace.paneForItem(panel);
+        expect(panelPane).not.toBe(source);
+        expect(panelPane.findLeftmostSibling()).toBe(source);
+
+        const target = path.join(tempDir, "unopened.js");
+        const { range } = panel.references.find((reference) => reference.path === betaPath);
+        fs.writeFileSync(target, "first line\nuse hello here\n");
+        await panel.update({ references: [{ path: target, range }] });
+        selectReference(panel, target);
+        const panes = source.getContainer().getPanes().slice();
+
+        await lumine.commands.dispatch(panel.element, "core:confirm");
+        expect(source.getContainer().getPanes()).toEqual(panes);
+        expect(source.itemForURI(target)?.getSelectedText()).toBe("hello");
+      } finally {
+        lumine.config.set("find-references.splitDirection", previousSplit);
+      }
+    });
+
     for (const retirement of ["close", "move", "replace the results"]) {
       it(`cancels a held reference open when the results ${retirement}`, async () => {
         const workspace = lumine.workspace;
