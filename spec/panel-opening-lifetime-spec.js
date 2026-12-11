@@ -38,7 +38,7 @@ describe("Reference panel opening ownership", () => {
   const request = (manager, editor) =>
     manager.requestReferencesForPanel({ target: editor.getElement() });
 
-  it("preserves a detached panel while reusing unpinned results in the invoking window", async () => {
+  it("keeps lookups independent across windows and reuses results in the invoking window", async () => {
     jasmine.useRealClock();
     const workspace = lumine.workspace;
     const detached = await workspace.openEditorWindow({ show: false });
@@ -50,26 +50,35 @@ describe("Reference panel opening ownership", () => {
     const entered = Promise.withResolvers();
     const result = Promise.withResolvers();
     let firstMainRequest = true;
+    let panelSignal, highlightSignal;
     lease.dispose();
     lease = manager.addProvider({
       isEditorSupported: () => true,
-      findReferences: (source) => {
-        if (source === otherEditor) return { symbolName: "detached", references: [] };
+      findReferences: (source, _position, { signal, intent }) => {
+        if (source === otherEditor) {
+          if (intent === "highlight") highlightSignal = signal;
+          return { symbolName: "detached", references: [] };
+        }
         if (!firstMainRequest) return { symbolName: "main updated", references: [] };
         firstMainRequest = false;
+        panelSignal = signal;
         entered.resolve();
         return result.promise;
       },
     });
     let pending;
     try {
+      pending = request(manager, editor);
+      await entered.promise;
       const otherPanel = await request(manager, otherEditor);
       const otherMarker = otherPanel.marker;
       expect(workspace.paneForItem(otherPanel)).toBe(detachedPane);
       expect(otherPanel.overridable).toBeTrue();
 
-      pending = request(manager, editor);
-      await entered.promise;
+      await manager.requestReferencesUnderCursor(true, { target: otherEditor.getElement() });
+      expect(highlightSignal).toBeDefined();
+      expect(highlightSignal).not.toBe(panelSignal);
+      expect(panelSignal.aborted).toBeFalse();
       result.resolve({ symbolName: "main", references: [] });
       const panel = await pending;
       expect(panel).not.toBe(otherPanel);

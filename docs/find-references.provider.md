@@ -30,7 +30,11 @@ In your `package.json`:
 ```ts
 type FindReferencesProvider = {
   isEditorSupported(editor: TextEditor): boolean | Promise<boolean>;
-  findReferences(editor: TextEditor, position: Point): Promise<ReferenceResult | null>;
+  findReferences(
+    editor: TextEditor,
+    position: Point,
+    options?: { signal: AbortSignal; intent: "highlight" | "panel" },
+  ): Promise<ReferenceResult | null>;
 };
 
 type ReferenceResult = {
@@ -42,10 +46,12 @@ type ReferenceResult = {
 };
 ```
 
-| Member                             | Description                                                 |
-| ---------------------------------- | ----------------------------------------------------------- |
-| `isEditorSupported(editor)`        | Required. Whether you can serve this editor at all.         |
-| `findReferences(editor, position)` | Required. The occurrences, or `null` when you have nothing. |
+| Member                                      | Description                                  |
+| ------------------------------------------- | -------------------------------------------- |
+| `isEditorSupported(editor)`                 | Required. Whether you can serve this editor. |
+| `findReferences(editor, position, options)` | Required. Returns the occurrences or `null`. |
+
+`options.signal` belongs to this lookup. Forward it to asynchronous work so an obsolete request can stop. `options.intent` is `highlight` for inline markers or `panel` for opening or refreshing results. A panel lookup keeps the captured position when the cursor moves. A new panel opening supersedes an earlier opening in its own window.
 
 Each reference needs an absolute `path` and a `range`. The range may be a `Range` or a point-pair array — it is normalized for you. `symbolName` is optional and labels the results panel.
 

@@ -91,7 +91,11 @@ describe("find-references preview buffer ownership", () => {
     const refresh = panel.refresh();
     let replacement;
     try {
-      expect(find).toHaveBeenCalledOnceWith(editor, originalMarker.getBufferRange().start);
+      const [source, position, { sourceRequest }] = find.calls.mostRecent().args;
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(source).toBe(editor);
+      expect(position).toEqual(originalMarker.getBufferRange().start);
+      expect(sourceRequest.signal.aborted).toBeFalse();
       replacement = await lumine.workspace.open(gammaPath);
       const marker = replacement.markBufferRange([
         [0, 0],
@@ -104,6 +108,7 @@ describe("find-references preview buffer ownership", () => {
         references: current,
         symbolName: "replacement",
       });
+      expect(sourceRequest.signal.aborted).toBeTrue();
 
       result.resolve({ references: references(betaPath), symbolName: "stale" });
       await refresh;

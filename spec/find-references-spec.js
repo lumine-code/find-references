@@ -450,6 +450,12 @@ describe("find-references", () => {
       editor.setCursorBufferPosition([0, 3]);
       advanceClock(delay);
       lumine.commands.dispatch(lumine.views.getView(editor), "find-references:show-panel");
+      const highlight = findReferences.calls.argsFor(1)[2];
+      const panel = findReferences.calls.argsFor(2)[2];
+      expect(highlight.intent).toBe("highlight");
+      expect(highlight.signal.aborted).toBeTrue();
+      expect(panel.intent).toBe("panel");
+      expect(panel.signal.aborted).toBeFalse();
       requests[1](null);
       await microtasks();
       expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);

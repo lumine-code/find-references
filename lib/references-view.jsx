@@ -1,5 +1,5 @@
 /** @jsx etch.dom */
-const { CompositeDisposable, Emitter, TextBuffer } = require("lumine");
+const { CompositeDisposable, Emitter, SourceRequest, TextBuffer } = require("lumine");
 const etch = require("@lumine-code/etch");
 // The renderer owns this package's Etch scheduler; initialize it before the
 // first view renders, while highlight-only sessions never need to load Etch.
@@ -194,7 +194,7 @@ module.exports = class ReferencesView {
     if (instance) {
       // The panel exists, so it updates directly; a fresh marker replaces the
       // tracked position.
-      instance.refreshRequest = null;
+      instance.cancelRefresh();
       instance.trackMarker(context.marker);
       instance.editor = context.editor;
       instance.update(context);
@@ -363,7 +363,7 @@ module.exports = class ReferencesView {
     if (this.destroyed) return;
     this.destroyed = true;
     this.referenceOpen?.abort();
-    this.refreshRequest = null;
+    this.cancelRefresh();
     this.initialScrollGeneration = (this.initialScrollGeneration || 0) + 1;
     if (this.initialScrollFrame != null)
       this.initialScrollWindow.cancelAnimationFrame(this.initialScrollFrame);
@@ -380,6 +380,7 @@ module.exports = class ReferencesView {
   close() {
     if (this.destroyed) return;
     this.referenceOpen?.abort();
+    this.cancelRefresh();
     const pane = lumine.workspace.paneForItem(this);
     if (pane) {
       pane.destroyItem(this, true);
@@ -586,17 +587,36 @@ module.exports = class ReferencesView {
     if (this.isCurrentCache(owner)) await etch.update(this);
   }
 
+  cancelRefresh() {
+    const request = this.refreshRequest;
+    this.refreshRequest = null;
+    request?.dispose();
+  }
+
   async refresh() {
     const { editor, marker } = this;
-    if (this.destroyed || !marker || marker.isDestroyed() || !marker.isValid()) return;
+    if (
+      this.destroyed ||
+      !editor ||
+      editor.isDestroyed() ||
+      !marker ||
+      marker.isDestroyed() ||
+      !marker.isValid()
+    )
+      return;
     const position = marker.getBufferRange().start;
-    const request = (this.refreshRequest = {});
+    this.cancelRefresh();
+    const request = new SourceRequest(editor, this.subscriptions);
+    this.refreshRequest = request;
     try {
-      const result = await this.manager.findReferencesAtPosition(editor, position);
+      const result = await this.manager.findReferencesAtPosition(editor, position, {
+        sourceRequest: request,
+      });
       if (
         !result ||
         this.destroyed ||
         this.refreshRequest !== request ||
+        !request.current() ||
         this.editor !== editor ||
         this.marker !== marker ||
         marker.isDestroyed() ||
@@ -607,6 +627,7 @@ module.exports = class ReferencesView {
       await this.update(result);
     } finally {
       if (this.refreshRequest === request) this.refreshRequest = null;
+      request.dispose();
     }
   }
 
