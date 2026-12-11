@@ -973,6 +973,34 @@ describe("find-references", () => {
       }
     });
 
+    it("does not bind a group icon after a queued result update and panel destruction share a frame", async () => {
+      jasmine.useRealClock();
+      editor.setCursorBufferPosition([0, 2]);
+      const panel = await showPanel();
+      const icon = panel.element.querySelector(".reference-group-icon");
+      expect(icon.isConnected).toBe(true);
+      const applyTo = lumine.icons.applyTo.bind(lumine.icons);
+      const bindings = [];
+      spyOn(lumine.icons, "applyTo").and.callFake((element, target, options) => {
+        if (element === icon) {
+          bindings.push({ attached: element.isConnected, destroyed: panel.destroyed });
+        }
+        return applyTo(element, target, options);
+      });
+
+      panel.moveTo(1);
+      let destruction;
+      lumine.views.updateDocument(() => {
+        destruction = panel.destroy();
+      });
+      await lumine.views.getNextUpdatePromise();
+      await destruction;
+
+      expect(panel.destroyed).toBe(true);
+      expect(icon.isConnected).toBe(false);
+      expect(bindings).toEqual([{ attached: true, destroyed: false }]);
+    });
+
     it("does not open a panel when the provider resolves null", async () => {
       disposables.dispose();
       disposables = new CompositeDisposable();

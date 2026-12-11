@@ -96,7 +96,11 @@ class ReferenceGroupView {
 
   update(props) {
     this.props = props;
-    return etch.update(this).then(() => this.updateIcon());
+    return etch.update(this);
+  }
+
+  writeAfterUpdate() {
+    this.updateIcon();
   }
 
   destroy() {
