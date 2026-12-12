@@ -180,6 +180,69 @@ describe("Reference panel opening ownership", () => {
     });
   }
 
+  it("checks only owned result views and resolves multiple unpinned views in tab order", async () => {
+    const workspace = lumine.workspace;
+    const first = await request(manager, editor);
+    first.togglePinned();
+    const second = await request(manager, editor);
+    const pane = workspace.paneForItem(first);
+    expect(workspace.paneForItem(second)).toBe(pane);
+    const window = pane.getContainer().getWindow();
+    const scan = spyOn(workspace, "getPaneItems").and.callThrough();
+    const tabs = spyOn(pane, "getItems").and.callThrough();
+    const panes = spyOn(workspace, "getPanes").and.callThrough();
+    expect(manager.reusablePanel(View, window)).toBe(second);
+    expect(scan).not.toHaveBeenCalled();
+    expect(tabs).not.toHaveBeenCalled();
+    expect(panes).not.toHaveBeenCalled();
+
+    first.togglePinned();
+    pane.moveItem(second, 0);
+    expect(await request(manager, editor)).toBe(second);
+    pane.moveItem(first, 0);
+    expect(await request(manager, editor)).toBe(first);
+  });
+
+  it("keeps a panel adopted by a newer lookup during the previous marker's close", async () => {
+    const workspace = lumine.workspace;
+    const panel = await request(manager, editor);
+    const previousMarker = panel.marker;
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const listener = workspace.onWillDestroyPaneItem(({ item }) => {
+      if (item !== panel) return;
+      entered.resolve();
+      return release.promise;
+    });
+    const closing = panel.close();
+    try {
+      await entered.promise;
+      expect(await request(manager, editor)).toBe(panel);
+      expect(previousMarker.isDestroyed()).toBeTrue();
+    } finally {
+      release.resolve();
+      listener.dispose();
+      await closing;
+    }
+    expect(panel.isDestroyed()).toBeFalse();
+    expect(panel.marker.isDestroyed()).toBeFalse();
+    expect(workspace.getPaneItemForURI(panel.uri)).toBe(panel);
+  });
+
+  it("retires the origin and orphan after the opener consumes a cancelled request", async () => {
+    let panel;
+    spyOn(lumine.workspace, "open").and.callFake(async (uri) => {
+      panel = new View(uri);
+      return null;
+    });
+    expect(await request(manager, editor)).toBeNull();
+    expect(panel.isDestroyed()).toBeTrue();
+    expect(panel.marker.isDestroyed()).toBeTrue();
+    expect(View.instances.has(panel.uri)).toBeFalse();
+    expect(View.pendingContexts.size).toBe(0);
+    expect(manager.pendingPanelMarkers.size).toBe(0);
+  });
+
   it("reports a rejected new opening and releases its pending context and origin marker", async () => {
     let marker;
     spyOn(lumine.workspace, "open").and.callFake(async (uri) => {

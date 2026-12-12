@@ -397,9 +397,10 @@ module.exports = class ReferencesView {
     this.cancelRefresh();
     const pane = lumine.workspace.paneForItem(this);
     if (pane) {
-      pane.destroyItem(this, true);
+      const marker = this.marker;
+      return pane.destroyItem(this, true, { canDestroy: () => this.marker === marker });
     } else {
-      this.destroy();
+      return this.destroy();
     }
   }
 
