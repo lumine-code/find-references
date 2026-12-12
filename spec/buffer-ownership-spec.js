@@ -82,6 +82,83 @@ describe("find-references preview buffer ownership", () => {
     return panel;
   }
 
+  it("refreshes once per shared buffer and releases its listeners with the last split", async () => {
+    const first = await lumine.workspace.open(betaPath);
+    const buffer = first.getBuffer().retain();
+    try {
+      spyOn(buffer, "debouncedEmitDidStopChangingEvent");
+      const stops = spyOn(buffer, "onDidStopChanging").and.callThrough();
+      const modes = spyOn(buffer, "onDidChangeLanguageMode").and.callThrough();
+      const find = jasmine.createSpy("find references").and.resolveTo(null);
+      const panel = createPanel([betaPath], { findReferencesAtPosition: find });
+      const stop = stops.calls.mostRecent();
+      const grammar = modes.calls.mostRecent();
+      const second = first.copy();
+      lumine.workspace.paneForItem(first).splitRight({ items: [second] });
+      expect(second.getBuffer()).toBe(buffer);
+      expect(panel.bufferCache.has(editor.getPath())).toBeFalse();
+
+      buffer.append("first edit");
+      buffer.emitDidStopChangingEvent();
+      expect(find).toHaveBeenCalledTimes(1);
+      expect(find.calls.first().args[0]).toBe(editor);
+
+      first.destroy();
+      expect(stop.returnValue.disposed).toBeFalse();
+      expect(grammar.returnValue.disposed).toBeFalse();
+      buffer.append("second edit");
+      buffer.emitDidStopChangingEvent();
+      expect(find).toHaveBeenCalledTimes(2);
+
+      second.destroy();
+      expect(buffer.isDestroyed()).toBeFalse();
+      expect(stop.returnValue.disposed).toBeTrue();
+      expect(grammar.returnValue.disposed).toBeTrue();
+      buffer.emitDidStopChangingEvent();
+      stop.args[0]();
+      expect(find).toHaveBeenCalledTimes(2);
+    } finally {
+      buffer.release();
+    }
+  });
+
+  it("keeps the original source editor when its active split changes grammar", async () => {
+    const grammar = lumine.grammars.grammarForScopeName("text.plain");
+    editor.setGrammar(grammar);
+    const split = editor.copy();
+    lumine.workspace.paneForItem(editor).splitRight({ items: [split] });
+    expect(lumine.workspace.getActiveTextEditor()).toBe(split);
+    const find = jasmine.createSpy("find references").and.resolveTo(null);
+    const panel = createPanel([editor.getPath()], { findReferencesAtPosition: find });
+
+    split.setGrammar(lumine.grammars.nullGrammar);
+    expect(panel.references).toEqual([]);
+    expect(find).not.toHaveBeenCalled();
+    split.setGrammar(grammar);
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(find.calls.first().args[0]).toBe(editor);
+    await panel.destroy();
+    split.setGrammar(lumine.grammars.nullGrammar);
+    split.setGrammar(grammar);
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it("updates a preview's grammar after the split that first presented it closes", async () => {
+    const first = await lumine.workspace.open(betaPath);
+    const grammar = lumine.grammars.grammarForScopeName("text.plain");
+    first.setGrammar(grammar);
+    const panel = createPanel([betaPath]);
+    const split = first.copy();
+    lumine.workspace.paneForItem(first).splitRight({ items: [split] });
+    first.destroy();
+    const refresh = spyOn(panel, "refresh");
+    split.setGrammar(lumine.grammars.nullGrammar);
+    expect(panel.bufferCache.get(betaPath)).toBeNull();
+    split.setGrammar(grammar);
+    expect(panel.bufferCache.get(betaPath)).toBe(split.getBuffer());
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("keeps the replacement editor's results when the previous refresh replies late", async () => {
     const result = deferred();
     const find = jasmine.createSpy("find references").and.returnValue(result.promise);

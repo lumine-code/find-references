@@ -274,30 +274,32 @@ module.exports = class ReferencesView {
 
     this.trackMarker(context.marker);
     this.subscriptions.add(
-      // The panel refreshes in real time: when a buffer of the result set
-      // stops changing, the lookup repeats at the tracked position.
-      lumine.workspace.observeTextEditors((editor) => {
-        const buffer = editor.getBuffer();
+      lumine.workspace.observeTextEditorBuffers((buffer, getEditor) => {
+        const editor = getEditor();
+        if (!editor) return;
         if (this.cacheOwner.owned.delete(buffer) && !buffer.isDestroyed()) {
           // Core counts retains as editors when deciding save prompts. Once
           // adopted, this becomes a borrowed buffer rather than an extra hold.
           buffer.release();
         }
-        this.subscriptions.add(
+        return new CompositeDisposable(
+          // This subscribes to the shared language mode while filtering syntax
+          // size transitions. The active split need not be the lookup's origin.
           editor.onDidChangeGrammar(() => {
-            if (editor === this.editor) {
-              if (editor.getGrammar?.() === lumine.grammars.nullGrammar)
+            if (this.destroyed || !getEditor()) return;
+            if (this.editor.getBuffer() === buffer) {
+              if (this.editor.isDestroyed()) return;
+              if (this.editor.getGrammar() === lumine.grammars.nullGrammar)
                 this.update({ references: [] });
               else this.refresh();
-            } else if (this.paths.has(editor.getPath())) {
+            } else if (this.paths.has(buffer.getPath())) {
               this.replaceBufferCache();
               this.completeBufferCache();
               etch.update(this);
             }
           }),
-          editor.onDidStopChanging(() => {
-            const path = editor.getPath();
-            if (path && this.paths.has(path)) this.refresh();
+          buffer.onDidStopChanging(() => {
+            if (!this.destroyed && this.paths.has(buffer.getPath()) && getEditor()) this.refresh();
           }),
         );
       }),
@@ -494,7 +496,7 @@ module.exports = class ReferencesView {
     const cache = new Map();
     for (const editor of lumine.workspace.getTextEditors()) {
       const path = editor.getPath();
-      if (path && !cache.has(path))
+      if (this.paths.has(path) && !cache.has(path))
         cache.set(
           path,
           editor.getGrammar?.() === lumine.grammars.nullGrammar ? null : editor.getBuffer(),
