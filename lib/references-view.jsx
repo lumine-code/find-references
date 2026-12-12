@@ -1,5 +1,11 @@
 /** @jsx etch.dom */
-const { CompositeDisposable, Emitter, SourceRequest, TextBuffer } = require("lumine");
+const {
+  AnimationFrame,
+  CompositeDisposable,
+  Emitter,
+  SourceRequest,
+  TextBuffer,
+} = require("lumine");
 const etch = require("@lumine-code/etch");
 // The renderer owns this package's Etch scheduler; initialize it before the
 // first view renders, while highlight-only sessions never need to load Etch.
@@ -260,7 +266,11 @@ module.exports = class ReferencesView {
 
     etch.initialize(this);
     this.element.addEventListener("focus", () => this.focus());
-    if (this.pendingScrollTop !== undefined) this.scheduleInitialScroll();
+    if (this.pendingScrollTop !== undefined) {
+      this.initialScrollFrame = new AnimationFrame();
+      this.subscriptions.add(this.initialScrollFrame);
+      this.didAttachToWindow();
+    }
 
     this.trackMarker(context.marker);
     this.subscriptions.add(
@@ -364,9 +374,6 @@ module.exports = class ReferencesView {
     this.destroyed = true;
     this.referenceOpen?.abort();
     this.cancelRefresh();
-    this.initialScrollGeneration = (this.initialScrollGeneration || 0) + 1;
-    if (this.initialScrollFrame != null)
-      this.initialScrollWindow.cancelAnimationFrame(this.initialScrollFrame);
     this.retireBufferCache(this.cacheOwner);
     ReferencesView.instances.delete(this.uri);
     this.markerSubscriptions?.dispose();
@@ -414,33 +421,23 @@ module.exports = class ReferencesView {
 
   restoreInitialScroll() {
     if (!this.destroyed && this.element.isConnected && this.pendingScrollTop !== undefined) {
-      this.element.querySelector(".results-view").scrollTop = this.pendingScrollTop;
+      this.initialScrollFrame.cancel();
+      this.refs.results.scrollTop = this.pendingScrollTop;
       this.pendingScrollTop = undefined;
     }
   }
 
-  scheduleInitialScroll() {
-    const generation = (this.initialScrollGeneration || 0) + 1;
-    this.initialScrollGeneration = generation;
-    if (this.initialScrollFrame != null)
-      this.initialScrollWindow.cancelAnimationFrame(this.initialScrollFrame);
-    this.initialScrollWindow = this.element.ownerDocument.defaultView;
-    this.initialScrollFrame = this.initialScrollWindow.requestAnimationFrame(() => {
-      if (this.destroyed || generation !== this.initialScrollGeneration) return;
-      this.initialScrollFrame = null;
-      this.initialScrollWindow = null;
-      this.restoreInitialScroll();
-    });
-  }
-
   didAttachToWindow() {
-    if (this.pendingScrollTop !== undefined) this.scheduleInitialScroll();
+    if (this.pendingScrollTop === undefined) return;
+    this.initialScrollFrame.schedule(this.element.ownerDocument.defaultView, () =>
+      this.restoreInitialScroll(),
+    );
   }
 
   focus() {
     if (this.destroyed) return;
     this.restoreInitialScroll();
-    this.element.querySelector(".results-view").focus();
+    this.refs.results.focus();
   }
 
   isDestroyed() {

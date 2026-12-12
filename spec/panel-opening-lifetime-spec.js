@@ -38,6 +38,45 @@ describe("Reference panel opening ownership", () => {
   const request = (manager, editor) =>
     manager.requestReferencesForPanel({ target: editor.getElement() });
 
+  it("restores initial scroll once when focus precedes the adopted document's frame", async () => {
+    const uri = View.nextUri();
+    View.setReferences(uri, {
+      manager,
+      editor,
+      marker: editor.markBufferRange([
+        [0, 0],
+        [0, 1],
+      ]),
+      references: [],
+      presentationState: { scrollTop: 32 },
+    });
+    const panel = new View(uri);
+    const host = document.createElement("iframe");
+    jasmine.attachToDOM(host);
+    try {
+      const callbacks = [];
+      spyOn(host.contentWindow, "requestAnimationFrame").and.callFake((callback) =>
+        callbacks.push(callback),
+      );
+      const cancel = spyOn(host.contentWindow, "cancelAnimationFrame");
+      host.contentDocument.body.appendChild(panel.element);
+      panel.didAttachToWindow();
+      panel.didAttachToWindow();
+      expect(callbacks.length).toBe(1);
+
+      const restore = spyOn(panel, "restoreInitialScroll").and.callThrough();
+      const scroll = spyOnProperty(panel.refs.results, "scrollTop", "set");
+      panel.focus();
+      expect(cancel).toHaveBeenCalledWith(1);
+      callbacks[0](1);
+      expect(restore).toHaveBeenCalledTimes(1);
+      expect(scroll).toHaveBeenCalledOnceWith(32);
+    } finally {
+      await panel.destroy();
+      host.remove();
+    }
+  });
+
   it("keeps lookups independent across windows and reuses results in the invoking window", async () => {
     jasmine.useRealClock();
     const workspace = lumine.workspace;
