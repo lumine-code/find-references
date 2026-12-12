@@ -202,7 +202,6 @@ module.exports = class ReferencesView {
       // tracked position.
       instance.cancelRefresh();
       instance.trackMarker(context.marker);
-      instance.editor = context.editor;
       instance.update(context);
     } else {
       // The panel will exist soon; store the context for its constructor.
@@ -222,6 +221,8 @@ module.exports = class ReferencesView {
     this.uri = uri;
     this.manager = context.manager;
     this.editor = context.editor;
+    this.previewWindow =
+      context.window ?? lumine.workspace.paneForItem(this.editor)?.getContainer()?.getWindow();
     this.references = context.references;
     this.symbolName = context.symbolName;
 
@@ -344,20 +345,24 @@ module.exports = class ReferencesView {
     );
   }
 
-  async update({ references, symbolName }) {
+  async update({ editor = this.editor, references, symbolName }) {
     if (this.destroyed) return;
     const navigation = this.referenceOpen;
-    let changed = false;
-    if (references && references !== this.references) {
+    const sourceChanged = editor !== this.editor;
+    const referencesChanged = references && references !== this.references;
+    let changed = sourceChanged || referencesChanged;
+    this.editor = editor;
+    if (referencesChanged) {
       this.revision++;
       this.references = references;
       this.filterAndGroupReferences();
       this.indexToReferenceMap.clear();
       this.collapsedIndices.clear();
       this.activeNavigationIndex = -1;
+    }
+    if (changed) {
       this.replaceBufferCache();
       this.completeBufferCache();
-      changed = true;
     }
     if (symbolName && symbolName !== this.symbolName) {
       this.revision++;
@@ -429,7 +434,9 @@ module.exports = class ReferencesView {
     }
   }
 
-  didAttachToWindow() {
+  didAttachToWindow({ window } = {}) {
+    if (this.destroyed) return;
+    if (window && this.previewWindow !== window) this.bindPreviewWindow(window);
     if (this.pendingScrollTop === undefined) return;
     this.initialScrollFrame.schedule(this.element.ownerDocument.defaultView, () =>
       this.restoreInitialScroll(),
@@ -492,17 +499,44 @@ module.exports = class ReferencesView {
   // Providers position references against the current project state, including
   // unsaved changes, so previews must reuse the buffers already open in the
   // workspace before loading anything from disk.
+  openPreviewBuffer(filePath, window) {
+    const workspace = lumine.workspace;
+    const origin = this.editor;
+    let editor;
+    if (origin && !origin.isDestroyed() && origin.getPath() === filePath) {
+      editor = origin;
+    } else {
+      editor = workspace.getTextEditorForPath(filePath, { exact: true, window });
+    }
+    if (!editor) return undefined;
+    return editor.getGrammar?.() === lumine.grammars.nullGrammar ? null : editor.getBuffer();
+  }
+
   buildOpenBufferCache() {
     const cache = new Map();
-    for (const editor of lumine.workspace.getTextEditors()) {
-      const path = editor.getPath();
-      if (this.paths.has(path) && !cache.has(path))
-        cache.set(
-          path,
-          editor.getGrammar?.() === lumine.grammars.nullGrammar ? null : editor.getBuffer(),
-        );
+    for (const path of this.paths) {
+      const buffer = this.openPreviewBuffer(path, this.previewWindow);
+      if (buffer !== undefined) cache.set(path, buffer);
     }
     return cache;
+  }
+
+  bindPreviewWindow(window) {
+    this.previewWindow = window;
+    const owner = this.cacheOwner;
+    owner.window = window;
+    for (const path of this.paths) {
+      const current = owner.cache.get(path);
+      const live = this.openPreviewBuffer(path, window);
+      if (live === current || (live === undefined && owner.owned.has(current))) continue;
+      if (live === undefined) owner.cache.delete(path);
+      else owner.cache.set(path, live);
+      if (owner.owned.delete(current) && !current.isDestroyed()) current.release();
+    }
+    // The disk load is independent of the window. Its completion will look
+    // up live editors in the new window without restarting the load.
+    this.completeBufferCache();
+    etch.update(this);
   }
 
   replaceBufferCache() {
@@ -510,6 +544,7 @@ module.exports = class ReferencesView {
     this.bufferCache = this.buildOpenBufferCache();
     this.cacheOwner = {
       cache: this.bufferCache,
+      window: this.previewWindow,
       owned: new Set(),
       pending: new Map(),
       retired: false,
@@ -537,32 +572,29 @@ module.exports = class ReferencesView {
 
   async loadPreviewBuffer(owner, filePath) {
     let buffer;
-    let retained = false;
     try {
       buffer = await TextBuffer.load(filePath);
-      if (buffer.isDestroyed()) return;
-      buffer.retain();
-      retained = true;
+    } catch {
+      // An unreadable file can still have an open workspace buffer.
+    }
+    let retained = buffer && !buffer.isDestroyed();
+    if (retained) buffer.retain();
+    try {
       if (!this.isCurrentCache(owner)) return;
       // The user may have opened this file while its disk preview was loading.
       // Their live buffer, including unsaved changes, takes precedence.
-      const open = lumine.workspace
-        .getTextEditors()
-        .find((editor) => editor.getPath() === filePath);
-      const borrowed = open?.getBuffer();
-      if (open?.getGrammar?.() === lumine.grammars.nullGrammar) {
+      const borrowed = this.openPreviewBuffer(filePath, owner.window);
+      if (borrowed === null) {
         owner.cache.set(filePath, null);
       } else if (borrowed && !borrowed.isDestroyed()) {
         owner.cache.set(filePath, borrowed);
-      } else {
+      } else if (retained) {
         if (!owner.owned.has(buffer)) {
           owner.owned.add(buffer);
           retained = false;
         }
         owner.cache.set(filePath, buffer);
       }
-    } catch {
-      // Unreadable file; its rows render without a preview.
     } finally {
       if (retained && !buffer.isDestroyed()) buffer.release();
     }

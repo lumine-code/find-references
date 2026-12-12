@@ -57,6 +57,7 @@ describe("find-references preview buffer ownership", () => {
   afterEach(async () => {
     for (const panel of panels) await panel.destroy();
     await lumine.packages.deactivatePackage("find-references");
+    await lumine.workspace.discardEditorWindows();
     for (const open of lumine.workspace.getTextEditors()) open.destroy();
     for (const buffer of loads) if (!buffer.isDestroyed()) buffer.destroy();
     lumine.project.setPaths([]);
@@ -80,6 +81,14 @@ describe("find-references preview buffer ownership", () => {
     const panel = new View(uri);
     panels.push(panel);
     return panel;
+  }
+
+  function openDraft(pane, filePath, text) {
+    const buffer = new TextBuffer({ filePath, text });
+    const draft = lumine.workspace.buildTextEditor({ buffer });
+    draft.setGrammar(editor.getGrammar());
+    pane.addItem(draft);
+    return draft;
   }
 
   it("refreshes once per shared buffer and releases its listeners with the last split", async () => {
@@ -286,6 +295,70 @@ describe("find-references preview buffer ownership", () => {
     expect(borrowed.isDestroyed()).toBe(false);
     expect(editor.getText()).toBe("unsaved alpha\n");
     expect(loads.length).toBe(0);
+  });
+
+  it("looks up each result path by index before and after the coalesced preview load", async () => {
+    const panel = createPanel([editor.getPath()]);
+    const scan = spyOn(lumine.workspace, "getTextEditors").and.callThrough();
+    const lookup = spyOn(lumine.workspace, "getTextEditorsForPath").and.callThrough();
+    await panel.update({ references: references(betaPath, gammaPath, gammaPath) });
+    await conditionPromise(
+      () => panel.bufferCache.has(betaPath) && panel.bufferCache.has(gammaPath),
+    );
+
+    expect(scan).not.toHaveBeenCalled();
+    expect(lookup.calls.allArgs().filter(([file]) => file === betaPath)).toEqual([
+      [betaPath, { exact: true }],
+      [betaPath, { exact: true }],
+    ]);
+    expect(lookup.calls.allArgs().filter(([file]) => file === gammaPath)).toEqual([
+      [gammaPath, { exact: true }],
+      [gammaPath, { exact: true }],
+    ]);
+    expect(TextBuffer.load).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks the destination window's draft after the panel moves", async () => {
+    const workspace = lumine.workspace;
+    const sourcePane = workspace.paneForItem(editor);
+    const mainDraft = openDraft(sourcePane, betaPath, "main draft");
+    const secondWindow = await workspace.openEditorWindow({ show: false });
+    const destination = secondWindow.getEditorContainer().getActivePane();
+    const remoteDraft = openDraft(destination, betaPath, "remote draft");
+    const panel = createPanel([betaPath]);
+    await workspace.open(panel, { pane: sourcePane });
+    expect(panel.bufferCache.get(betaPath)).toBe(mainDraft.getBuffer());
+
+    await workspace.movePaneItem(panel, { targetPane: destination });
+
+    expect(panel.bufferCache.get(betaPath)).toBe(remoteDraft.getBuffer());
+    expect(TextBuffer.load).not.toHaveBeenCalled();
+  });
+
+  it("uses the panel window for a live draft opened while its disk load is pending", async () => {
+    const workspace = lumine.workspace;
+    const sourcePane = workspace.paneForItem(editor);
+    const secondWindow = await workspace.openEditorWindow({ show: false });
+    const destination = secondWindow.getEditorContainer().getActivePane();
+    const gate = deferred();
+    hold.set(betaPath, gate);
+    const panel = createPanel([betaPath]);
+    await workspace.open(panel, { pane: sourcePane });
+    await conditionPromise(() => loads.length === 1);
+    const owned = loads[0];
+    try {
+      await workspace.movePaneItem(panel, { targetPane: destination });
+      openDraft(sourcePane, betaPath, "other window's draft");
+      const local = openDraft(destination, betaPath, "the panel window's draft");
+      gate.resolve();
+      await conditionPromise(() => panel.bufferCache.has(betaPath));
+
+      expect(panel.bufferCache.get(betaPath)).toBe(local.getBuffer());
+      expect(owned.isDestroyed()).toBeTrue();
+      expect(TextBuffer.load).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+    }
   });
 
   it("prefers a workspace buffer opened while its owned disk preview is still loading", async () => {
