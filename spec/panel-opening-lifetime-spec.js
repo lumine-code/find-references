@@ -72,6 +72,8 @@ describe("Reference panel opening ownership", () => {
       expect(restore).toHaveBeenCalledTimes(1);
       expect(scroll).toHaveBeenCalledOnceWith(32);
     } finally {
+      // Move focus out of the adopted frame before destroying its document.
+      editor.getElement().focus({ preventScroll: true });
       await panel.destroy();
       host.remove();
     }
