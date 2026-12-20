@@ -274,6 +274,12 @@ module.exports = class ReferencesView {
     }
 
     this.trackMarker(context.marker);
+    if (typeof lumine.scrollbars.createPageScroller === "function") {
+      this.scrollNavigation = lumine.scrollbars.bindNavigation(this.refs.results, {
+        stepsOnly: true,
+      });
+      this.subscriptions.add(this.scrollNavigation);
+    }
     this.subscriptions.add(
       lumine.workspace.observeTextEditorBuffers((buffer, getEditor) => {
         const editor = getEditor();
@@ -689,6 +695,7 @@ module.exports = class ReferencesView {
 
   moveTo(index) {
     if (index < 0 || this.lastNavigationIndex < 0) return;
+    this.scrollNavigation?.interrupt();
     this.activeNavigationIndex = Math.min(index, this.lastNavigationIndex);
     etch.update(this).then(() => {
       this.activeElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -702,6 +709,7 @@ module.exports = class ReferencesView {
   }
 
   setGroupCollapsed(navigationIndex, isCollapsed) {
+    this.scrollNavigation?.interrupt();
     if (isCollapsed) {
       this.collapsedIndices.add(navigationIndex);
     } else {
@@ -829,6 +837,7 @@ module.exports = class ReferencesView {
     try {
       previous?.abort();
       if (!current()) return;
+      this.scrollNavigation?.interrupt();
       lumine.scrollbars.reveal(this.refs.results);
       if (!current()) return;
       const editor = await workspace.open(filePath, {
