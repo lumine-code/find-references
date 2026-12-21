@@ -83,6 +83,30 @@ describe("find-references preview buffer ownership", () => {
     return panel;
   }
 
+  it("loads only the mounted groups of a large result and releases offscreen previews", async () => {
+    const files = Array.from({ length: 500 }, (_, i) => path.join(directory, "group-" + i + ".js"));
+    const gate = deferred();
+    TextBuffer.load.and.callFake(async (filePath) => {
+      await gate.promise;
+      const buffer = new TextBuffer({ text: "preview " + filePath });
+      loads.push(buffer);
+      return buffer;
+    });
+    const panel = createPanel(files);
+    panel.refs.results.style.cssText = "height:180px;overflow:auto;flex:none";
+    jasmine.attachToDOM(panel.element);
+    await conditionPromise(() => panel.cacheOwner.pending.size === 4);
+    expect(TextBuffer.load.calls.count()).toBe(4);
+    gate.resolve();
+    await conditionPromise(() => panel.bufferCache.has(files[0]));
+    const original = panel.bufferCache.get(files[0]);
+    panel.moveTo(panel.lastNavigationIndex);
+    await conditionPromise(() => panel.bufferCache.has(files.at(-1)));
+    expect(original.isDestroyed()).toBeTrue();
+    expect(panel.bufferCache.size).toBeLessThan(80);
+    expect(panel.activeElement.dataset.filePath).toBe(files.at(-1));
+  });
+
   function openDraft(pane, filePath, text) {
     const buffer = new TextBuffer({ filePath, text });
     const draft = lumine.workspace.buildTextEditor({ buffer });

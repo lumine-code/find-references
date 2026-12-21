@@ -1,6 +1,7 @@
 /** @jsx etch.dom */
 const {
   AnimationFrame,
+  ListViewport,
   CompositeDisposable,
   Emitter,
   SourceRequest,
@@ -130,18 +131,7 @@ class ReferenceGroupView {
   }
 
   render() {
-    const {
-      filePath,
-      references,
-      navigationIndex,
-      activeNavigationIndex,
-      isCollapsed,
-      bufferCache,
-      indexToReferenceMap,
-    } = this.props;
-    for (let i = 0; i < references.length; i++) {
-      indexToReferenceMap.set(navigationIndex + i + 1, references[i]);
-    }
+    const { filePath, count, navigationIndex, activeNavigationIndex, isCollapsed } = this.props;
     const selected = navigationIndex === activeNavigationIndex ? " selected" : "";
     const collapsed = isCollapsed ? " collapsed" : "";
     return (
@@ -152,21 +142,8 @@ class ReferenceGroupView {
         >
           <span className="reference-group-icon" />
           <span className="path-name bright">{displayPath(filePath)}</span>
-          <span className="path-match-number">
-            ({pluralize(references.length, "match", "matches")})
-          </span>
+          <span className="path-match-number">({pluralize(count, "match", "matches")})</span>
         </div>
-        <ul className="list-tree">
-          {references.map((reference, i) => (
-            <ReferenceRowView
-              reference={reference}
-              filePath={filePath}
-              navigationIndex={navigationIndex + i + 1}
-              isSelected={navigationIndex + i + 1 === activeNavigationIndex}
-              bufferCache={bufferCache}
-            />
-          ))}
-        </ul>
       </li>
     );
   }
@@ -266,6 +243,14 @@ module.exports = class ReferencesView {
     this.replaceBufferCache();
 
     etch.initialize(this);
+    this.viewport = new ListViewport(this.refs.results, this.refs.rows, {
+      key: (row) => row.navigationIndex,
+      mount: (row) => this.mountRow(row),
+      pinned: () => [this.activeNavigationIndex],
+      afterRender: () => this.queueWindowPreviews(),
+    });
+    this.subscriptions.add(this.viewport);
+    this.projectRows();
     this.element.addEventListener("focus", () => this.focus());
     if (this.pendingScrollTop !== undefined) {
       this.initialScrollFrame = new AnimationFrame();
@@ -276,6 +261,8 @@ module.exports = class ReferencesView {
     this.trackMarker(context.marker);
     if (typeof lumine.scrollbars.createPageScroller === "function") {
       this.scrollNavigation = lumine.scrollbars.bindNavigation(this.refs.results, {
+        wheel: true,
+        onScroll: () => this.viewport.update(),
         stepsOnly: true,
       });
       this.subscriptions.add(this.scrollNavigation);
@@ -437,6 +424,7 @@ module.exports = class ReferencesView {
     if (!this.destroyed && this.element.isConnected && this.pendingScrollTop !== undefined) {
       this.initialScrollFrame.cancel();
       this.refs.results.scrollTop = this.pendingScrollTop;
+      this.viewport.update();
       this.pendingScrollTop = undefined;
     }
   }
@@ -521,6 +509,7 @@ module.exports = class ReferencesView {
 
   buildOpenBufferCache() {
     const cache = new Map();
+    if (this.paths.size > 64) return cache;
     for (const path of this.paths) {
       const buffer = this.openPreviewBuffer(path, this.previewWindow);
       if (buffer !== undefined) cache.set(path, buffer);
@@ -532,7 +521,7 @@ module.exports = class ReferencesView {
     this.previewWindow = window;
     const owner = this.cacheOwner;
     owner.window = window;
-    for (const path of this.paths) {
+    for (const path of this.paths.size > 64 ? [...owner.cache.keys()] : this.paths) {
       const current = owner.cache.get(path);
       const live = this.openPreviewBuffer(path, window);
       if (live === current || (live === undefined && owner.owned.has(current))) continue;
@@ -607,7 +596,56 @@ module.exports = class ReferencesView {
     }
   }
 
+  // Big cross-project results may contain thousands of files. Bound disk
+  // concurrency and owned buffers to the current viewport. A late read
+  // belongs to its original cache, even after a source or window change.
+  queueWindowPreviews() {
+    const owner = this.cacheOwner;
+    if (this.paths.size <= 64 || !owner || owner.queued || !this.isCurrentCache(owner)) return;
+    owner.queued = true;
+    queueMicrotask(() => {
+      owner.queued = false;
+      if (this.isCurrentCache(owner)) this.loadWindowPreviews(owner);
+    });
+  }
+
+  loadWindowPreviews(owner) {
+    const paths = new Set();
+    for (const index of this.viewport.mounted.keys()) {
+      const row = this.viewport.items[index];
+      if (row.reference && this.paths.has(row.filePath)) paths.add(row.filePath);
+    }
+    for (const [path, buffer] of owner.cache) {
+      if (paths.has(path)) continue;
+      owner.cache.delete(path);
+      if (owner.owned.delete(buffer) && !buffer.isDestroyed()) buffer.release();
+    }
+    for (const filePath of paths) {
+      if (owner.pending.size >= 4) break;
+      if (owner.cache.has(filePath) || owner.pending.has(filePath)) continue;
+      const live = this.openPreviewBuffer(filePath, owner.window);
+      const ready =
+        live === undefined
+          ? this.loadPreviewBuffer(owner, filePath)
+          : Promise.resolve(owner.cache.set(filePath, live));
+      const request = ready
+        .then(() => {
+          if (!this.isCurrentCache(owner)) return;
+          // An unreadable path must not enter an unbounded retry loop.
+          if (!owner.cache.has(filePath)) owner.cache.set(filePath, null);
+          for (const [index, entry] of this.viewport.mounted)
+            if (this.viewport.items[index].filePath === filePath) entry.refreshPreview?.();
+        })
+        .finally(() => {
+          owner.pending.delete(filePath);
+          if (this.isCurrentCache(owner)) this.queueWindowPreviews();
+        });
+      owner.pending.set(filePath, request);
+    }
+  }
+
   async completeBufferCache() {
+    if (this.paths.size > 64) return this.queueWindowPreviews();
     const owner = this.cacheOwner;
     if (!owner || !this.isCurrentCache(owner)) return;
     const missing = [...this.paths].filter((path) => !owner.cache.has(path));
@@ -680,31 +718,89 @@ module.exports = class ReferencesView {
     return this.elementAtIndex(this.activeNavigationIndex);
   }
 
-  // Move keyboard focus by `delta` visible results.
-  moveBy(delta) {
-    let index = this.activeNavigationIndex;
-    for (;;) {
-      index += delta;
-      if (index < 0 || index > this.lastNavigationIndex) return;
-      const element = this.elementAtIndex(index);
-      // Rows of a collapsed group take no space and are skipped.
-      if (element && element.clientHeight > 0) break;
+  mountRow(row) {
+    const { navigationIndex, filePath, reference } = row;
+    const active = this.activeNavigationIndex;
+    if (!reference) {
+      const header = new ReferenceGroupView({
+        ...row,
+        activeNavigationIndex: active,
+        isCollapsed: this.collapsedIndices.has(navigationIndex),
+      });
+      header.element.setAttribute(
+        "aria-expanded",
+        String(!this.collapsedIndices.has(navigationIndex)),
+      );
+      return header;
     }
-    this.moveTo(index);
+    const view = new ReferenceRowView({
+      reference,
+      filePath,
+      navigationIndex,
+      isSelected: active === navigationIndex,
+      bufferCache: this.bufferCache,
+    });
+    return {
+      element: view.element,
+      destroy: () => etch.destroySync(view),
+      refreshPreview: () =>
+        view.update({ ...view.props, isSelected: this.activeNavigationIndex === navigationIndex }),
+    };
+  }
+
+  // Navigation IDs include collapsed references. Only the visible projection
+  // has geometry, and it can be traversed independently of the mounted DOM.
+  projectRows() {
+    this.indexToReferenceMap.clear();
+    const rows = [];
+    let index = 0;
+    for (const [filePath, group] of this.groupedReferences) {
+      const header = index++;
+      rows.push({ navigationIndex: header, filePath, count: group.length });
+      if (this.collapsedIndices.has(header)) {
+        if (
+          this.activeNavigationIndex >= index &&
+          this.activeNavigationIndex < index + group.length
+        )
+          this.activeNavigationIndex = header;
+        index += group.length;
+        continue;
+      }
+      for (const reference of group) {
+        this.indexToReferenceMap.set(index, reference);
+        rows.push({ navigationIndex: index++, reference, filePath });
+      }
+    }
+    this.lastNavigationIndex = index - 1;
+    this.viewport.setItems(rows);
+  }
+
+  writeAfterUpdate() {
+    if (!this.destroyed) this.projectRows();
+  }
+
+  moveBy(delta) {
+    const current = this.viewport.positions.get(this.activeNavigationIndex) ?? -1;
+    const next = this.viewport.items[current + delta];
+    if (next) this.moveTo(next.navigationIndex);
   }
 
   moveTo(index) {
-    if (index < 0 || this.lastNavigationIndex < 0) return;
+    if (index < 0 || !this.viewport.items.length) return;
     this.scrollNavigation?.interrupt();
-    this.activeNavigationIndex = Math.min(index, this.lastNavigationIndex);
-    etch.update(this).then(() => {
-      this.activeElement?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
+    const position = this.viewport.positions.get(index) ?? this.viewport.items.length - 1;
+    this.activeElement?.classList.remove("selected");
+    this.activeNavigationIndex = this.viewport.items[position].navigationIndex;
+    this.viewport.reveal(position);
+    this.activeElement?.classList.add("selected");
   }
 
   collapseActive(isCollapsed) {
-    const element = this.activeElement;
-    if (!element?.matches(".path-row")) return;
+    if (
+      !this.viewport.positions.has(this.activeNavigationIndex) ||
+      this.indexToReferenceMap.has(this.activeNavigationIndex)
+    )
+      return;
     this.setGroupCollapsed(this.activeNavigationIndex, isCollapsed);
   }
 
@@ -719,17 +815,20 @@ module.exports = class ReferencesView {
   }
 
   confirmActive() {
-    const element = this.activeElement;
-    if (!element) return;
-    if (element.matches(".path-row")) {
-      return this.toggleGroup(this.activeNavigationIndex);
-    }
-    return this.openReference(element.dataset.filePath, element.dataset.range);
+    const index = this.activeNavigationIndex;
+    const row = this.viewport.items[this.viewport.positions.get(index)];
+    if (!row) return;
+    return row.reference
+      ? this.openReference(row.filePath, row.reference.range.toString())
+      : this.toggleGroup(index);
   }
 
   toggleGroup(navigationIndex) {
-    const element = this.elementAtIndex(navigationIndex);
-    if (this.destroyed || !element?.matches(".path-row") || !this.refs.results.contains(element))
+    if (
+      this.destroyed ||
+      !this.viewport.positions.has(navigationIndex) ||
+      this.indexToReferenceMap.has(navigationIndex)
+    )
       return;
     lumine.scrollbars.reveal(this.refs.results);
     return this.setGroupCollapsed(navigationIndex, !this.collapsedIndices.has(navigationIndex));
@@ -739,9 +838,7 @@ module.exports = class ReferencesView {
   async copyActiveLine() {
     const reference = this.indexToReferenceMap.get(this.activeNavigationIndex);
     if (!reference) return;
-    const element = this.activeElement;
-    if (!element || element.matches(".path-row")) return;
-    const buffer = this.bufferCache.get(element.dataset.filePath);
+    const buffer = this.bufferCache.get(reference.path ?? this.activeElement?.dataset.filePath);
     if (!buffer) return;
     if (!Number.isFinite(buffer.lineLengthForRow(reference.range.start.row))) return;
     const source = buffer.getTextSnapshotInRange(buffer.rangeForRow(reference.range.start.row));
@@ -776,8 +873,9 @@ module.exports = class ReferencesView {
     } else {
       this.openReference(target.dataset.filePath, target.dataset.range);
     }
+    this.activeElement?.classList.remove("selected");
     this.activeNavigationIndex = navigationIndex;
-    etch.update(this);
+    target.classList.add("selected");
     event.preventDefault();
   }
 
@@ -878,24 +976,6 @@ module.exports = class ReferencesView {
   }
 
   render() {
-    let navigationIndex = 0;
-    const groups = [];
-    for (const [filePath, references] of this.groupedReferences) {
-      groups.push(
-        <ReferenceGroupView
-          filePath={filePath}
-          references={references}
-          navigationIndex={navigationIndex}
-          activeNavigationIndex={this.activeNavigationIndex}
-          isCollapsed={this.collapsedIndices.has(navigationIndex)}
-          bufferCache={this.bufferCache}
-          indexToReferenceMap={this.indexToReferenceMap}
-        />,
-      );
-      navigationIndex += references.length + 1;
-    }
-    this.lastNavigationIndex = navigationIndex - 1;
-
     let referenceCount = 0;
     for (const references of this.groupedReferences.values()) {
       referenceCount += references.length;
@@ -926,7 +1006,7 @@ module.exports = class ReferencesView {
           tabIndex={-1}
           style={this.previewStyle}
         >
-          <ol className="list-tree has-collapsable-children">{groups}</ol>
+          <ol className="list-tree has-collapsable-children" ref="rows" />
         </div>
       </div>
     );

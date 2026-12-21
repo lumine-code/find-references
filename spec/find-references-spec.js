@@ -596,6 +596,23 @@ describe("find-references", () => {
       panel.activeNavigationIndex = Number(row.dataset.navigationIndex);
     }
 
+    it("navigates large reference groups and releases collapsed rows", async () => {
+      editor.setCursorBufferPosition([0, 2]);
+      const panel = await showPanel();
+      const sample = panel.references[0];
+      panel.refs.results.style.cssText = "height:180px;flex:none;overflow:auto";
+      await panel.update({ references: Array.from({ length: 5000 }, () => ({ ...sample })) });
+      expect(panel.element.querySelectorAll(".match-row").length).toBeLessThan(80);
+      panel.moveTo(5000);
+      expect(panel.activeElement.dataset.navigationIndex).toBe("5000");
+      await panel.setGroupCollapsed(0, true);
+      expect(panel.element.querySelectorAll(".match-row").length).toBe(0);
+      expect(panel.activeNavigationIndex).toBe(0);
+      await panel.setGroupCollapsed(0, false);
+      panel.moveBy(1);
+      expect(panel.activeElement.matches(".match-row")).toBeTrue();
+    });
+
     it("renders grouped results and opens a reference on click", async () => {
       editor.setCursorBufferPosition([2, 2]);
       const panel = await showPanel();
@@ -1004,7 +1021,8 @@ describe("find-references", () => {
 
       expect(panel.destroyed).toBe(true);
       expect(icon.isConnected).toBe(false);
-      expect(bindings).toEqual([{ attached: true, destroyed: false }]);
+      // Keyboard selection changes just two classes and never rebinds an icon.
+      expect(bindings).toEqual([]);
     });
 
     it("does not open a panel when the provider resolves null", async () => {
