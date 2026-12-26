@@ -114,7 +114,7 @@ describe("Find References native results view", () => {
       await pending;
       assert.equal(opening.mock.callCount(), 0);
       assert.equal(marker.isDestroyed(), true);
-      assert.ok(manager.pendingPanelMarkers.size === 0);
+      assert.equal(manager.pendingPanelMarkers.size, 0);
     });
   }
 
@@ -128,7 +128,7 @@ describe("Find References native results view", () => {
       })(new Error("temporary view failure")),
     );
     await manager.requestReferencesForPanel();
-    assert.ok(manager.pendingPanelMarkers.size === 0);
+    assert.equal(manager.pendingPanelMarkers.size, 0);
     loading.mock.mockImplementation(nativeLoad);
     const panel = await manager.requestReferencesForPanel();
     assert.equal(panel.constructor, require("../../lib/references-view"));

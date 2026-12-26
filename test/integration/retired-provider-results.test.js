@@ -62,7 +62,7 @@ describe("Reference results after their owner retires", () => {
     await request;
     assert.equal(marker.mock.callCount(), 0);
     assert.equal(open.mock.callCount(), 0);
-    assert.ok(panels().length === 0);
+    assert.equal(panels().length, 0);
   });
 
   it("does not use a reply from a provider whose registration was removed", async () => {
@@ -70,7 +70,7 @@ describe("Reference results after their owner retires", () => {
     registration.dispose();
     resolve(result());
     await request;
-    assert.ok(panels().length === 0);
+    assert.equal(panels().length, 0);
   });
 
   it("does not try to track a closed source editor", async () => {
@@ -78,7 +78,7 @@ describe("Reference results after their owner retires", () => {
     editor.destroy();
     resolve(result());
     await assert.doesNotReject(request);
-    assert.ok(panels().length === 0);
+    assert.equal(panels().length, 0);
   });
 
   it("does not notify about a retired package request that later rejects", async (t) => {

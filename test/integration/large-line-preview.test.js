@@ -1,6 +1,5 @@
 const { describe, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 const { TextBuffer, Range } = require("lumine");
 
 describe("bounded reference line previews", () => {
@@ -47,7 +46,7 @@ describe("bounded reference line previews", () => {
     buffer = new TextBuffer({ text });
     const write = t.mock.method(lumine.clipboard, "write", async () => {});
     await require("../../lib/references-view").prototype.copyActiveLine.call(context(buffer));
-    assert.ok(write.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [text])));
+    globalThis.assertCalledWith(write, text);
   });
 
   it("rejects an impossible clipboard string before materializing any text", async (t) => {

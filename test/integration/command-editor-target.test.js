@@ -1,6 +1,5 @@
 const { beforeEach, describe, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -73,7 +72,7 @@ describe("Reference command editor targets", () => {
       if (command === "highlight") {
         const marks = main.provideFindReferencesMarkers();
         assert.equal(marks.getMarkersForEditor(second).length, 1);
-        assert.ok(marks.getMarkersForEditor(first).length === 0);
+        assert.equal(marks.getMarkersForEditor(first).length, 0);
       } else {
         const panels = lumine.workspace
           .getPaneItems()
@@ -105,10 +104,9 @@ describe("Reference command editor targets", () => {
     lease.dispose();
     t.mock.method(lumine.notifications, "addWarning", () => {});
     await lumine.commands.dispatch(first.element, "find-references:show-panel");
-    assert.ok(
-      lumine.notifications.addWarning.mock.calls.some((call) =>
-        isDeepStrictEqual(call.arguments, ["No reference provider is available for this file."]),
-      ),
+    globalThis.assertCalledWith(
+      lumine.notifications.addWarning,
+      "No reference provider is available for this file.",
     );
     assert.equal(calls.mock.callCount(), 0);
   });
@@ -116,10 +114,9 @@ describe("Reference command editor targets", () => {
     first.addCursorAtBufferPosition([0, 3]);
     t.mock.method(lumine.notifications, "addWarning", () => {});
     await lumine.commands.dispatch(first.element, "find-references:show-panel");
-    assert.ok(
-      lumine.notifications.addWarning.mock.calls.some((call) =>
-        isDeepStrictEqual(call.arguments, ["Finding references requires a single cursor."]),
-      ),
+    globalThis.assertCalledWith(
+      lumine.notifications.addWarning,
+      "Finding references requires a single cursor.",
     );
     assert.equal(calls.mock.callCount(), 0);
   });

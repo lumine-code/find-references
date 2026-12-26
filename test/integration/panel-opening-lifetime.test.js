@@ -1,6 +1,5 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 describe("Reference panel opening ownership", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
@@ -70,13 +69,10 @@ describe("Reference panel opening ownership", () => {
       const restore = t.mock.method(panel, "restoreInitialScroll");
       const scroll = t.mock.setter(panel.refs.results, "scrollTop", () => {});
       panel.focus();
-      assert.ok(cancel.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [1])));
+      globalThis.assertCalledWith(cancel, 1);
       callbacks[0](1);
       assert.equal(restore.mock.callCount(), 1);
-      assert.deepEqual(
-        scroll.mock.calls.map((call) => call.arguments),
-        [[32]],
-      );
+      assert.deepEqual(globalThis.callArgs(scroll), [[32]]);
     } finally {
       // Move focus out of the adopted frame before destroying its document.
       editor.getElement().focus({ preventScroll: true });
@@ -175,9 +171,9 @@ describe("Reference panel opening ownership", () => {
         result.resolve({ symbolName: "obsolete", references: [] });
         await pending;
         assert.equal(open.mock.callCount(), 0);
-        assert.ok(View.instances.size === 0);
-        assert.ok(View.pendingContexts.size === 0);
-        assert.ok(manager.pendingPanelMarkers.size === 0);
+        assert.equal(View.instances.size, 0);
+        assert.equal(View.pendingContexts.size, 0);
+        assert.equal(manager.pendingPanelMarkers.size, 0);
       } finally {
         result.resolve(null);
         await pending;
@@ -245,8 +241,8 @@ describe("Reference panel opening ownership", () => {
     assert.equal(panel.isDestroyed(), true);
     assert.equal(panel.marker.isDestroyed(), true);
     assert.equal(View.instances.has(panel.uri), false);
-    assert.ok(View.pendingContexts.size === 0);
-    assert.ok(manager.pendingPanelMarkers.size === 0);
+    assert.equal(View.pendingContexts.size, 0);
+    assert.equal(manager.pendingPanelMarkers.size, 0);
   });
 
   it("reports a rejected new opening and releases its pending context and origin marker", async (t) => {
@@ -258,9 +254,9 @@ describe("Reference panel opening ownership", () => {
     const errors = t.mock.method(manager, "showProviderError");
     assert.equal(await request(manager, editor), null);
     assert.equal(errors.mock.callCount(), 1);
-    assert.ok(View.pendingContexts.size === 0);
+    assert.equal(View.pendingContexts.size, 0);
     assert.equal(marker.isDestroyed(), true);
-    assert.ok(manager.pendingPanelMarkers.size === 0);
+    assert.equal(manager.pendingPanelMarkers.size, 0);
   });
 
   it("retires a newly constructed view when opening fails after the opener consumed its context", async (t) => {
@@ -273,7 +269,7 @@ describe("Reference panel opening ownership", () => {
     assert.equal(panel.isDestroyed(), true);
     assert.equal(panel.marker.isDestroyed(), true);
     assert.equal(View.instances.has(panel.uri), false);
-    assert.ok(View.pendingContexts.size === 0);
+    assert.equal(View.pendingContexts.size, 0);
   });
 
   it("retains an already adopted live panel and marker when bringing it forward rejects", async (t) => {
@@ -294,7 +290,7 @@ describe("Reference panel opening ownership", () => {
     assert.equal(adoptedMarker.isDestroyed(), false);
     assert.equal(previousMarker.isDestroyed(), true);
     assert.equal(View.instances.get(panel.uri), panel);
-    assert.ok(manager.pendingPanelMarkers.size === 0);
+    assert.equal(manager.pendingPanelMarkers.size, 0);
   });
 
   it("does not destroy a later reused context when an older opening rejects", async (t) => {

@@ -326,7 +326,7 @@ describe("find-references preview buffer ownership", () => {
     await panel.destroy();
     assert.equal(borrowed.isDestroyed(), false);
     assert.equal(editor.getText(), "unsaved alpha\n");
-    assert.ok(loads.length === 0);
+    assert.equal(loads.length, 0);
   });
 
   it("looks up each result path by index before and after the coalesced preview load", async (t) => {
@@ -340,14 +340,14 @@ describe("find-references preview buffer ownership", () => {
 
     assert.equal(scan.mock.callCount(), 0);
     assert.deepEqual(
-      lookup.mock.calls.map((call) => call.arguments).filter(([file]) => file === betaPath),
+      globalThis.callArgs(lookup).filter(([file]) => file === betaPath),
       [
         [betaPath, { exact: true }],
         [betaPath, { exact: true }],
       ],
     );
     assert.deepEqual(
-      lookup.mock.calls.map((call) => call.arguments).filter(([file]) => file === gammaPath),
+      globalThis.callArgs(lookup).filter(([file]) => file === gammaPath),
       [
         [gammaPath, { exact: true }],
         [gammaPath, { exact: true }],

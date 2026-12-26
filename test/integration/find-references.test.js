@@ -345,7 +345,7 @@ describe("find-references", () => {
         await microtasks();
         assert.deepEqual(marks.getMarkersForEditor(editor), []);
         assert.deepEqual(marks.getMarkersForEditor(betaEditor), []);
-        assert.ok(lumine.notifications.getNotifications().length === 0);
+        assert.equal(lumine.notifications.getNotifications().length, 0);
       });
     }
 
@@ -448,7 +448,7 @@ describe("find-references", () => {
       requests[0](makeResult());
       await microtasks();
       assert.deepEqual(manager.getMarkersForEditor(editor), []);
-      assert.ok(manager.markerLayersForEditors.size === 0);
+      assert.equal(manager.markerLayersForEditors.size, 0);
     });
 
     it("keeps highlights when a panel request supersedes a pending highlight request", async (t) => {
@@ -555,7 +555,7 @@ describe("find-references", () => {
       await microtasks();
       assert.ok(findReferences.mock.callCount() > 0);
       assert.deepEqual(marks.getMarkersForEditor(editor), []);
-      assert.ok(lumine.notifications.getNotifications().length === 0);
+      assert.equal(lumine.notifications.getNotifications().length, 0);
     });
 
     it("shows one dismissable error notification when the provider rejects", async () => {
@@ -624,8 +624,8 @@ describe("find-references", () => {
       panel.moveTo(5000);
       assert.equal(panel.activeElement.dataset.navigationIndex, "5000");
       await panel.setGroupCollapsed(0, true);
-      assert.ok(panel.element.querySelectorAll(".match-row").length === 0);
-      assert.ok(panel.activeNavigationIndex === 0);
+      assert.equal(panel.element.querySelectorAll(".match-row").length, 0);
+      assert.equal(panel.activeNavigationIndex, 0);
       await panel.setGroupCollapsed(0, false);
       panel.moveBy(1);
       assert.equal(panel.activeElement.matches(".match-row"), true);
@@ -906,17 +906,11 @@ describe("find-references", () => {
         assert.equal(panel.activeNavigationIndex, index);
         assert.equal(panel.refs.results.scrollTop, scrollTop);
       }
-      assert.deepEqual(
-        reveal.mock.calls.map((call) => call.arguments),
-        [[panel.refs.results], [panel.refs.results]],
-      );
+      assert.deepEqual(globalThis.callArgs(reveal), [[panel.refs.results], [panel.refs.results]]);
 
       reveal.mock.resetCalls();
       lumine.commands.dispatch(panel.element, "core:move-up");
-      assert.deepEqual(
-        reveal.mock.calls.map((call) => call.arguments),
-        [[panel.refs.results]],
-      );
+      assert.deepEqual(globalThis.callArgs(reveal), [[panel.refs.results]]);
     });
 
     it("does not signal navigation for rendering, copying, text or unhandled commands", async (t) => {
@@ -953,10 +947,7 @@ describe("find-references", () => {
         if (gesture === "click") row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         else await lumine.commands.dispatch(panel.element, "core:confirm");
         await microtasks();
-        assert.deepEqual(
-          reveal.mock.calls.map((call) => call.arguments),
-          [[panel.refs.results]],
-        );
+        assert.deepEqual(globalThis.callArgs(reveal), [[panel.refs.results]]);
         assert.equal(open.mock.callCount(), 1);
         assert.equal(open.mock.calls.at(-1).arguments[0], betaPath);
         assert.equal(
@@ -986,10 +977,7 @@ describe("find-references", () => {
           else await lumine.commands.dispatch(panel.element, "core:confirm");
           await microtasks();
           assert.equal(panel.collapsedIndices.has(index), collapsed);
-          assert.deepEqual(
-            reveal.mock.calls.map((call) => call.arguments),
-            [[panel.refs.results]],
-          );
+          assert.deepEqual(globalThis.callArgs(reveal), [[panel.refs.results]]);
         }
       });
     }

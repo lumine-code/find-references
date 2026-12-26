@@ -96,14 +96,14 @@ describe("References for a pending document identity", () => {
       await resolve("highlight", () => change(kind));
       assert.equal(editor.getText(), text);
       assert.deepEqual(editor.getCursorBufferPosition(), position);
-      assert.ok(main.provideFindReferencesMarkers().getMarkersForEditor(preview).length === 0);
+      assert.equal(main.provideFindReferencesMarkers().getMarkersForEditor(preview).length, 0);
     });
   }
   for (const kind of ["path", "grammar", "text"]) {
     it(`does not open a stale panel after its ${kind} changes while the provider is pending`, async () => {
       await prepare(kind);
       await resolve("show-panel", () => change(kind));
-      assert.ok(panels().length === 0);
+      assert.equal(panels().length, 0);
     });
   }
   it("keeps a captured panel position when only the cursor moves", async () => {

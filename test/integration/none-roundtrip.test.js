@@ -140,7 +140,7 @@ describe("Reference requests across a None round trip", () => {
     await obsolete;
     assert.equal(open.mock.callCount(), 1);
     assert.equal(fresh.isDestroyed(), false);
-    assert.ok(View.pendingContexts.size === 0);
+    assert.equal(View.pendingContexts.size, 0);
   });
 
   it("removes only the cancelled panel while a newer opening finishes before the old one", async (t) => {
