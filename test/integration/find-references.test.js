@@ -559,16 +559,61 @@ describe("find-references", () => {
     }
 
     async function showPanel() {
-      lumine.commands.dispatch(lumine.views.getView(editor), "find-references:show-panel");
-      await microtasks();
+      await lumine.commands.dispatch(lumine.views.getView(editor), "find-references:show-panel");
       return getPanel();
     }
 
-    function selectReference(panel, filePath) {
-      const row = Array.from(panel.element.querySelectorAll(".match-row")).find(
+    // Keep the real editor opening and activation path. A DOM mousedown
+    // doesn't return the handler's promise, so capture the actual request.
+    async function delayedOpen(t, panel, target, trigger, whilePending) {
+      const workspace = lumine.workspace;
+      const open = workspace.open.bind(workspace);
+      const gate = Promise.withResolvers();
+      const requests = t.mock.method(panel, "openReference");
+      let signal;
+      t.mock.method(workspace, "open", async (uri, ...args) => {
+        if (uri === target) {
+          signal = args[0].signal;
+          await gate.promise;
+        }
+        return open(uri, ...args);
+      });
+      const command = trigger();
+      const request = requests.mock.calls[0];
+      try {
+        assert.equal(requests.mock.callCount(), 1);
+        assert.equal(request.arguments[0], target);
+        assert.equal(signal.aborted, false);
+        assert.equal(workspace.paneForItem(panel).getActiveItem(), panel);
+        await whilePending?.(signal);
+      } finally {
+        gate.resolve();
+        await command;
+        await request?.result;
+      }
+    }
+
+    function referenceRow(panel, filePath) {
+      return Array.from(panel.element.querySelectorAll(".match-row")).find(
         (candidate) => candidate.dataset.filePath === filePath,
       );
-      panel.activeNavigationIndex = Number(row.dataset.navigationIndex);
+    }
+
+    const click = (element) =>
+      element.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+
+    function delayedClick(t, panel, filePath, whilePending) {
+      return delayedOpen(
+        t,
+        panel,
+        filePath,
+        () => click(referenceRow(panel, filePath)),
+        whilePending,
+      );
+    }
+
+    function selectReference(panel, filePath) {
+      panel.activeNavigationIndex = Number(referenceRow(panel, filePath).dataset.navigationIndex);
     }
 
     it("navigates large reference groups and releases collapsed rows", async () => {
@@ -588,7 +633,7 @@ describe("find-references", () => {
       assert.equal(panel.activeElement.matches(".match-row"), true);
     });
 
-    it("renders grouped results and opens a reference on click", async () => {
+    it("renders grouped results and opens a reference on click", async (t) => {
       editor.setCursorBufferPosition([2, 2]);
       const panel = await showPanel();
       assert.notEqual(panel, undefined);
@@ -629,11 +674,9 @@ describe("find-references", () => {
       assert.equal(alphaRow.querySelector(".match").textContent, "hello");
 
       // A click on a row jumps to the reference.
-      const betaRow = rows.find((row) => row.dataset.filePath === betaPath);
-      betaRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-      await microtasks();
+      await delayedClick(t, panel, betaPath);
       const active = lumine.workspace.getActiveTextEditor();
-      assert.equal(active.getPath(), betaPath);
+      assert.equal(active?.getPath(), betaPath);
       assert.equal(
         active
           .getLastSelection()
@@ -646,18 +689,19 @@ describe("find-references", () => {
       );
     });
 
-    it("navigates with core commands and opens the selected row on confirm", async () => {
+    it("navigates with core commands and opens the selected row on confirm", async (t) => {
       editor.setCursorBufferPosition([0, 2]);
       const panel = await showPanel();
 
       // Down twice: past the first group header onto its first row.
       lumine.commands.dispatch(panel.element, "core:move-down");
       lumine.commands.dispatch(panel.element, "core:move-down");
-      lumine.commands.dispatch(panel.element, "core:confirm");
-      await microtasks();
+      await delayedOpen(t, panel, alphaPath, () =>
+        lumine.commands.dispatch(panel.element, "core:confirm"),
+      );
 
       const active = lumine.workspace.getActiveTextEditor();
-      assert.equal(active.getPath(), alphaPath);
+      assert.equal(active?.getPath(), alphaPath);
       assert.equal(
         active
           .getLastSelection()
@@ -667,6 +711,57 @@ describe("find-references", () => {
             [0, 5],
           ]),
         true,
+      );
+    });
+
+    it("keeps a delayed click current when a boundary command stays on the same row", async (t) => {
+      const panel = await showPanel();
+      await delayedClick(t, panel, betaPath, async (signal) => {
+        await lumine.commands.dispatch(panel.element, "core:move-to-bottom");
+        assert.equal(panel.activeNavigationIndex, panel.lastNavigationIndex);
+        assert.equal(signal.aborted, false);
+      });
+      const active = lumine.workspace.getActiveTextEditor();
+      assert.equal(active.getPath(), betaPath);
+      assert.equal(active.getSelectedText(), "hello");
+    });
+
+    for (const change of ["keyboard navigation", "a group click"]) {
+      it(`keeps the results active after ${change} supersedes a delayed click`, async (t) => {
+        const panel = await showPanel();
+        const pane = lumine.workspace.paneForItem(panel);
+        const beta = pane.itemForURI(betaPath);
+        const before = beta.getSelectedBufferRange();
+        await delayedClick(t, panel, betaPath, async (signal) => {
+          const previous = panel.activeNavigationIndex;
+          if (change === "keyboard navigation") {
+            await lumine.commands.dispatch(panel.element, "core:move-up");
+            await lumine.commands.dispatch(panel.element, "core:move-up");
+          } else click(panel.element.querySelector(".path-row"));
+          assert.notEqual(panel.activeNavigationIndex, previous);
+          assert.equal(signal.aborted, true);
+        });
+        assert.ok(pane.getActiveItem() === panel);
+        assert.ok(beta.getSelectedBufferRange().isEqual(before));
+      });
+    }
+
+    it("keeps a second click selected when the earlier open finishes last", async (t) => {
+      const panel = await showPanel();
+      await delayedClick(t, panel, betaPath, async (signal) => {
+        click(referenceRow(panel, alphaPath));
+        const second = panel.openReference.mock.calls.at(-1);
+        assert.equal(second.arguments[0], alphaPath);
+        assert.equal(signal.aborted, true);
+        await second.result;
+      });
+      assert.equal(lumine.workspace.getActiveTextEditor(), editor);
+      assert.equal(editor.getSelectedText(), "hello");
+      assert.ok(
+        editor.getSelectedBufferRange().isEqual([
+          [0, 0],
+          [0, 5],
+        ]),
       );
     });
 

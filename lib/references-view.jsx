@@ -762,7 +762,7 @@ module.exports = class ReferencesView {
           this.activeNavigationIndex >= index &&
           this.activeNavigationIndex < index + group.length
         )
-          this.activeNavigationIndex = header;
+          this.setNavigationIndex(header);
         index += group.length;
         continue;
       }
@@ -785,12 +785,18 @@ module.exports = class ReferencesView {
     if (next) this.moveTo(next.navigationIndex);
   }
 
+  setNavigationIndex(index) {
+    // A delayed open must not take focus back after the user moves on.
+    if (index !== this.activeNavigationIndex) this.referenceOpen?.abort();
+    this.activeNavigationIndex = index;
+  }
+
   moveTo(index) {
     if (index < 0 || !this.viewport.items.length) return;
     this.scrollNavigation?.interrupt();
     const position = this.viewport.positions.get(index) ?? this.viewport.items.length - 1;
     this.activeElement?.classList.remove("selected");
-    this.activeNavigationIndex = this.viewport.items[position].navigationIndex;
+    this.setNavigationIndex(this.viewport.items[position].navigationIndex);
     this.viewport.reveal(position);
     this.activeElement?.classList.add("selected");
   }
@@ -868,14 +874,14 @@ module.exports = class ReferencesView {
     const navigationIndex = Number(target.dataset.navigationIndex);
     if (!Number.isInteger(navigationIndex) || this.elementAtIndex(navigationIndex) !== target)
       return;
+    this.activeElement?.classList.remove("selected");
+    this.setNavigationIndex(navigationIndex);
+    target.classList.add("selected");
     if (target.matches(".path-row")) {
       this.toggleGroup(navigationIndex);
     } else {
       this.openReference(target.dataset.filePath, target.dataset.range);
     }
-    this.activeElement?.classList.remove("selected");
-    this.activeNavigationIndex = navigationIndex;
-    target.classList.add("selected");
     event.preventDefault();
   }
 
