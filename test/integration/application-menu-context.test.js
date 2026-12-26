@@ -13,13 +13,7 @@ describe("find-references application menu document context", () => {
     main = (await lumine.packages.activatePackage("find-references")).mainModule;
     first = await lumine.workspace.open();
     first.setText("first symbol");
-    lookup = t.mock.method(
-      main.manager,
-      "findReferencesAtPosition",
-      ((value) => () => {
-        return Promise.resolve(value);
-      })(null),
-    );
+    lookup = t.mock.method(main.manager, "findReferencesAtPosition", () => Promise.resolve(null));
   });
   afterEach(async () => {
     lease?.dispose();

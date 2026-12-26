@@ -123,9 +123,7 @@ describe("Find References native results view", () => {
     const loading = t.mock.method(
       manager,
       "loadView",
-      ((value) => () => {
-        return Promise.reject(value);
-      })(new Error("temporary view failure")),
+      globalThis.mockResult.reject(new Error("temporary view failure")),
     );
     await manager.requestReferencesForPanel();
     assert.equal(manager.pendingPanelMarkers.size, 0);

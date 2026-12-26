@@ -50,11 +50,7 @@ describe("Reference requests across a None round trip", () => {
       let calls = 0;
       const provider = {
         isEditorSupported: () => (++calls === 1 ? eligibility.promise : true),
-        findReferences: t.mock.fn(
-          ((value) => () => {
-            return Promise.resolve(value);
-          })(result("fresh")),
-        ),
+        findReferences: t.mock.fn(globalThis.mockResult.resolve(result("fresh"))),
       };
       lease = manager.addProvider(provider);
       let settled = false;
@@ -82,10 +78,7 @@ describe("Reference requests across a None round trip", () => {
   it("drops an old provider result while a new request finishes before it", async (t) => {
     const response = held();
     const find = t.mock.fn(
-      (
-        (values) => () =>
-          values.shift()
-      )([response.promise, Promise.resolve(result("fresh"))]),
+      globalThis.mockResult.sequence([response.promise, Promise.resolve(result("fresh"))]),
     );
     lease = manager.addProvider({ isEditorSupported: () => true, findReferences: find });
     let settled = false;
@@ -105,13 +98,7 @@ describe("Reference requests across a None round trip", () => {
   it("discards a panel waiting for its view module through the same grammar round trip", async (t) => {
     const View = await manager.loadView();
     const loading = held();
-    const load = t.mock.method(
-      manager,
-      "loadView",
-      ((value) => () => {
-        return value;
-      })(loading.promise),
-    );
+    const load = t.mock.method(manager, "loadView", globalThis.mockResult.value(loading.promise));
     const marker = editor.markBufferPosition([0, 0]);
     const open = t.mock.method(lumine.workspace, "open");
     let settled = false;
@@ -124,11 +111,7 @@ describe("Reference requests across a None round trip", () => {
     await flush();
     assert.equal(settled, true);
     assert.equal(marker.isDestroyed(), true);
-    load.mock.mockImplementation(
-      ((value) => () => {
-        return Promise.resolve(value);
-      })(View),
-    );
+    load.mock.mockImplementation(() => Promise.resolve(View));
     const freshMarker = editor.markBufferPosition([0, 0]);
     const fresh = await manager.showReferencesPanel({
       result: result("fresh"),

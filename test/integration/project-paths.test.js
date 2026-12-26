@@ -11,13 +11,7 @@ describe("reference project containment", () => {
   });
 
   function group(t, project, files) {
-    t.mock.method(
-      lumine.project,
-      "getPaths",
-      ((value) => () => {
-        return value;
-      })([project]),
-    );
+    t.mock.method(lumine.project, "getPaths", globalThis.mockResult.value([project]));
     const view = {
       references: files.map((path) => ({ path })),
       isPathIgnored: () => false,

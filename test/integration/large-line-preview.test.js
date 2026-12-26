@@ -7,13 +7,9 @@ describe("bounded reference line previews", () => {
   afterEach(() => buffer?.destroy());
   it("keeps the match's source offset while reading only a short window of a giant row", (t) => {
     buffer = new TextBuffer({ text: "x".repeat(100000) + "TARGET" + "tail".repeat(1000) });
-    const read = t.mock.method(
-      buffer,
-      "lineForRow",
-      ((value) => () => {
-        throw typeof value === "string" ? new Error(value) : value;
-      })("whole preview row"),
-    );
+    const read = t.mock.method(buffer, "lineForRow", () => {
+      throw new Error("whole preview row");
+    });
     const preview = require("../../lib/line-preview")(buffer, 0, 100000);
     assert.ok(preview.text.length <= 770);
     assert.equal(
@@ -53,11 +49,9 @@ describe("bounded reference line previews", () => {
     const value = {
       length: 600000000,
       canMaterialize: () => false,
-      toString: t.mock.fn(
-        ((value) => () => {
-          throw typeof value === "string" ? new Error(value) : value;
-        })("oversized clipboard"),
-      ),
+      toString: t.mock.fn(() => {
+        throw new Error("oversized clipboard");
+      }),
     };
     const input = {
       lineLengthForRow: () => value.length,

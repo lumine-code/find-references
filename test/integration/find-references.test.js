@@ -110,11 +110,7 @@ describe("find-references", () => {
   }
 
   it("does not invoke providers or allocate reference markers for None", async (t) => {
-    const findReferences = t.mock.fn(
-      ((value) => () => {
-        return value;
-      })(makeResult()),
-    );
+    const findReferences = t.mock.fn(globalThis.mockResult.value(makeResult()));
     addProvider(findReferences);
     editor.setGrammar(lumine.grammars.nullGrammar);
     const allocate = t.mock.method(editor, "addMarkerLayer");
@@ -208,6 +204,16 @@ describe("find-references", () => {
       return { requests, findReferences };
     }
 
+    function startHighlightRequest(t) {
+      const { requests } = addDeferredProvider(t);
+      const marks = mainModule.provideFindReferencesMarkers();
+
+      editor.setCursorBufferPosition([0, 2]);
+      tick(delay);
+      assert.equal(requests.length, 1);
+      return { requests, marks };
+    }
+
     it("keeps the same markers while moving within a symbol and awaiting the next result", async (t) => {
       const { requests, findReferences } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
@@ -243,11 +249,7 @@ describe("find-references", () => {
     });
 
     it("ignores an old result while the next cursor position is still debouncing", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
+      const { requests, marks } = startHighlightRequest(t);
       requests[0](makeResult());
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
@@ -286,11 +288,7 @@ describe("find-references", () => {
     });
 
     it("does not replace a newer result with an older response", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
+      const { requests, marks } = startHighlightRequest(t);
       editor.setCursorBufferPosition([1, 0]);
       tick(delay);
       requests[1]({
@@ -349,92 +347,36 @@ describe("find-references", () => {
       });
     }
 
-    it("clears highlights on edits and ignores the pre-edit response", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
-      requests[0](makeResult());
-      await microtasks();
-      assert.equal(marks.getMarkersForEditor(editor).length, 1);
-
-      editor.setCursorBufferPosition([0, 3]);
-      tick(delay);
-      editor.getBuffer().insert([1, 0], "changed ");
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-      requests[1](makeResult());
-      await microtasks();
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-    });
-
-    it("clears highlights when adding another cursor and ignores the pending response", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
-      requests[0](makeResult());
-      await microtasks();
-      assert.equal(marks.getMarkersForEditor(editor).length, 1);
-
-      editor.setCursorBufferPosition([0, 3]);
-      tick(delay);
-      editor.addCursorAtBufferPosition([1, 0]);
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-      requests[1](makeResult());
-      await microtasks();
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-    });
-
-    it("clears highlights when automatic highlighting is disabled and ignores pending results", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
-      requests[0](makeResult());
-      await microtasks();
-      assert.equal(marks.getMarkersForEditor(editor).length, 1);
-
-      editor.setCursorBufferPosition([0, 3]);
-      tick(delay);
-      lumine.config.set("find-references.autoHighlight", false);
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-      requests[1](makeResult());
-      await microtasks();
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-    });
+    for (const [reason, invalidate] of [
+      ["an edit", () => editor.getBuffer().insert([1, 0], "changed ")],
+      ["a second cursor", () => editor.addCursorAtBufferPosition([1, 0])],
+      [
+        "disabling automatic highlights",
+        () => lumine.config.set("find-references.autoHighlight", false),
+      ],
+      ["losing the active text editor", () => mainModule.manager.updateCurrentEditor(null)],
+    ]) {
+      it("clears highlights and ignores a pending result after " + reason, async (t) => {
+        const { requests, marks } = startHighlightRequest(t);
+        requests[0](makeResult());
+        await microtasks();
+        assert.equal(marks.getMarkersForEditor(editor).length, 1);
+        editor.setCursorBufferPosition([0, 3]);
+        tick(delay);
+        invalidate();
+        assert.deepEqual(marks.getMarkersForEditor(editor), []);
+        requests[1](makeResult());
+        await microtasks();
+        assert.deepEqual(marks.getMarkersForEditor(editor), []);
+      });
+    }
 
     it("ignores a result from the previously active editor", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
+      const { requests, marks } = startHighlightRequest(t);
       const betaEditor = await lumine.workspace.open(betaPath);
       requests[0](makeResult());
       await microtasks();
       assert.deepEqual(marks.getMarkersForEditor(betaEditor), []);
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-    });
-
-    it("clears highlights when there is no active text editor and ignores pending results", async (t) => {
-      const { requests } = addDeferredProvider(t);
-      const marks = mainModule.provideFindReferencesMarkers();
-
-      editor.setCursorBufferPosition([0, 2]);
-      tick(delay);
-      requests[0](makeResult());
-      await microtasks();
-      assert.equal(marks.getMarkersForEditor(editor).length, 1);
-
-      editor.setCursorBufferPosition([0, 3]);
-      tick(delay);
-      mainModule.manager.updateCurrentEditor(null);
-      assert.deepEqual(marks.getMarkersForEditor(editor), []);
-      requests[1](makeResult());
-      await microtasks();
       assert.deepEqual(marks.getMarkersForEditor(editor), []);
     });
 
@@ -542,11 +484,7 @@ describe("find-references", () => {
     });
 
     it("does nothing when the provider resolves null", async (t) => {
-      const findReferences = t.mock.fn(
-        ((value) => () => {
-          return Promise.resolve(value);
-        })(null),
-      );
+      const findReferences = t.mock.fn(() => Promise.resolve(null));
       addProvider(findReferences);
       const marks = mainModule.provideFindReferencesMarkers();
 
@@ -932,13 +870,7 @@ describe("find-references", () => {
           (candidate) => candidate.dataset.filePath === betaPath,
         );
         const position = [panel.refs.results.scrollTop, panel.refs.results.scrollLeft];
-        const open = t.mock.method(
-          lumine.workspace,
-          "open",
-          ((value) => () => {
-            return Promise.resolve(value);
-          })(editor),
-        );
+        const open = t.mock.method(lumine.workspace, "open", globalThis.mockResult.resolve(editor));
         const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {
           panel.activeNavigationIndex = -1;
           panel.groupedReferences = new Map();

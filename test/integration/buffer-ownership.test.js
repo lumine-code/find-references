@@ -13,13 +13,6 @@ describe("find-references preview buffer ownership", () => {
   });
 
   let View, editor, directory, temporaryRoot, betaPath, gammaPath, panels, loads, hold;
-  const deferred = () => {
-    let resolve;
-    const promise = new Promise((done) => {
-      resolve = done;
-    });
-    return { promise, resolve };
-  };
 
   beforeEach(async (t) => {
     await lumine.packages.activatePackage("find-references");
@@ -84,9 +77,15 @@ describe("find-references preview buffer ownership", () => {
     return panel;
   }
 
+  function holdPreview(file) {
+    const gate = Promise.withResolvers();
+    hold.set(file, gate);
+    return { gate, panel: createPanel([file]) };
+  }
+
   it("loads only the mounted groups of a large result and releases offscreen previews", async () => {
     const files = Array.from({ length: 500 }, (_, i) => path.join(directory, "group-" + i + ".js"));
-    const gate = deferred();
+    const gate = Promise.withResolvers();
     TextBuffer.load.mock.mockImplementation(async (filePath) => {
       await gate.promise;
       const buffer = new TextBuffer({ text: "preview " + filePath });
@@ -194,12 +193,8 @@ describe("find-references preview buffer ownership", () => {
   });
 
   it("keeps the replacement editor's results when the previous refresh replies late", async (t) => {
-    const result = deferred();
-    const find = t.mock.fn(
-      ((value) => () => {
-        return value;
-      })(result.promise),
-    );
+    const result = Promise.withResolvers();
+    const find = t.mock.fn(globalThis.mockResult.value(result.promise));
     const manager = { findReferencesAtPosition: find };
     const panel = createPanel([betaPath], manager);
     const originalMarker = panel.marker;
@@ -240,14 +235,9 @@ describe("find-references preview buffer ownership", () => {
   });
 
   it("keeps the current rows until the latest overlapping refresh returns", async (t) => {
-    const older = deferred();
-    const newer = deferred();
-    const find = t.mock.fn(
-      (
-        (values) => () =>
-          values.shift()
-      )([older.promise, newer.promise]),
-    );
+    const older = Promise.withResolvers();
+    const newer = Promise.withResolvers();
+    const find = t.mock.fn(globalThis.mockResult.sequence([older.promise, newer.promise]));
     const panel = createPanel([betaPath], { findReferencesAtPosition: find });
     const initial = panel.references;
     const first = panel.refresh();
@@ -271,9 +261,7 @@ describe("find-references preview buffer ownership", () => {
   });
 
   it("destroys a real owned load that completes after the preview closes", async () => {
-    const gate = deferred();
-    hold.set(betaPath, gate);
-    const panel = createPanel([betaPath]);
+    const { gate, panel } = holdPreview(betaPath);
     const cache = panel.bufferCache;
     await conditionPromise(() => loads.length === 1);
     const buffer = loads[0];
@@ -286,9 +274,7 @@ describe("find-references preview buffer ownership", () => {
   });
 
   it("retires a replaced cache and destroys its late load without changing the latest previews", async () => {
-    const gate = deferred();
-    hold.set(betaPath, gate);
-    const panel = createPanel([betaPath]);
+    const { gate, panel } = holdPreview(betaPath);
     const cache = panel.bufferCache;
     await conditionPromise(() => loads.length === 1);
     const old = loads[0];
@@ -378,9 +364,7 @@ describe("find-references preview buffer ownership", () => {
     const sourcePane = workspace.paneForItem(editor);
     const secondWindow = await workspace.openEditorWindow({ show: false });
     const destination = secondWindow.getEditorContainer().getActivePane();
-    const gate = deferred();
-    hold.set(betaPath, gate);
-    const panel = createPanel([betaPath]);
+    const { gate, panel } = holdPreview(betaPath);
     await workspace.open(panel, { pane: sourcePane });
     await conditionPromise(() => loads.length === 1);
     const owned = loads[0];
@@ -400,9 +384,7 @@ describe("find-references preview buffer ownership", () => {
   });
 
   it("prefers a workspace buffer opened while its owned disk preview is still loading", async () => {
-    const gate = deferred();
-    hold.set(betaPath, gate);
-    const panel = createPanel([betaPath]);
+    const { gate, panel } = holdPreview(betaPath);
     await conditionPromise(() => loads.length === 1);
     const preview = loads[0];
     const current = await lumine.workspace.open(betaPath);
@@ -431,9 +413,7 @@ describe("find-references preview buffer ownership", () => {
   });
 
   it("coalesces simultaneous completion requests for the same cache path", async () => {
-    const gate = deferred();
-    hold.set(betaPath, gate);
-    const panel = createPanel([betaPath]);
+    const { gate, panel } = holdPreview(betaPath);
     const completion = panel.completeBufferCache();
     await conditionPromise(() => loads.length >= 1);
     gate.resolve();

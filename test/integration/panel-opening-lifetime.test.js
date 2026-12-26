@@ -306,11 +306,7 @@ describe("Reference panel opening ownership", () => {
     const previous = request(manager, editor);
     await started;
     const previousMarker = panel.marker;
-    opening.mock.mockImplementation(
-      ((value) => () => {
-        return Promise.resolve(value);
-      })(panel),
-    );
+    opening.mock.mockImplementation(() => Promise.resolve(panel));
     assert.equal(await request(manager, editor), panel);
     const currentMarker = panel.marker;
     rejectOld(new Error("Obsolete opening failed"));
