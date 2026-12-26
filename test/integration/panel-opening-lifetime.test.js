@@ -1,3 +1,6 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
+const { isDeepStrictEqual } = require("node:util");
 describe("Reference panel opening ownership", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
@@ -9,7 +12,7 @@ describe("Reference panel opening ownership", () => {
     if (lumine.packages.isPackageLoaded("find-references"))
       await lumine.packages.unloadPackage("find-references");
     lumine.config.set("find-references.autoHighlight", false);
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     editor = await lumine.workspace.open();
     editor.setText("symbol\n");
     manager = (await lumine.packages.activatePackage("find-references")).mainModule.manager;
@@ -38,7 +41,7 @@ describe("Reference panel opening ownership", () => {
   const request = (manager, editor) =>
     manager.requestReferencesForPanel({ target: editor.getElement() });
 
-  it("restores initial scroll once when focus precedes the adopted document's frame", async () => {
+  it("restores initial scroll once when focus precedes the adopted document's frame", async (t) => {
     const uri = View.nextUri();
     View.setReferences(uri, {
       manager,
@@ -52,25 +55,28 @@ describe("Reference panel opening ownership", () => {
     });
     const panel = new View(uri);
     const host = document.createElement("iframe");
-    jasmine.attachToDOM(host);
+    globalThis.attachToDOM(host);
     try {
       const callbacks = [];
-      spyOn(host.contentWindow, "requestAnimationFrame").and.callFake((callback) =>
+      t.mock.method(host.contentWindow, "requestAnimationFrame", (callback) =>
         callbacks.push(callback),
       );
-      const cancel = spyOn(host.contentWindow, "cancelAnimationFrame");
+      const cancel = t.mock.method(host.contentWindow, "cancelAnimationFrame", () => {});
       host.contentDocument.body.appendChild(panel.element);
       panel.didAttachToWindow();
       panel.didAttachToWindow();
-      expect(callbacks.length).toBe(1);
+      assert.equal(callbacks.length, 1);
 
-      const restore = spyOn(panel, "restoreInitialScroll").and.callThrough();
-      const scroll = spyOnProperty(panel.refs.results, "scrollTop", "set");
+      const restore = t.mock.method(panel, "restoreInitialScroll");
+      const scroll = t.mock.setter(panel.refs.results, "scrollTop", () => {});
       panel.focus();
-      expect(cancel).toHaveBeenCalledWith(1);
+      assert.ok(cancel.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [1])));
       callbacks[0](1);
-      expect(restore).toHaveBeenCalledTimes(1);
-      expect(scroll).toHaveBeenCalledOnceWith(32);
+      assert.equal(restore.mock.callCount(), 1);
+      assert.deepEqual(
+        scroll.mock.calls.map((call) => call.arguments),
+        [[32]],
+      );
     } finally {
       // Move focus out of the adopted frame before destroying its document.
       editor.getElement().focus({ preventScroll: true });
@@ -80,7 +86,6 @@ describe("Reference panel opening ownership", () => {
   });
 
   it("keeps lookups independent across windows and reuses results in the invoking window", async () => {
-    jasmine.useRealClock();
     const workspace = lumine.workspace;
     const detached = await workspace.openEditorWindow({ show: false });
     const detachedPane = detached.getEditorContainer().getActivePane();
@@ -113,27 +118,27 @@ describe("Reference panel opening ownership", () => {
       await entered.promise;
       const otherPanel = await request(manager, otherEditor);
       const otherMarker = otherPanel.marker;
-      expect(workspace.paneForItem(otherPanel)).toBe(detachedPane);
-      expect(otherPanel.overridable).toBeTrue();
+      assert.equal(workspace.paneForItem(otherPanel), detachedPane);
+      assert.equal(otherPanel.overridable, true);
 
       await manager.requestReferencesUnderCursor(true, { target: otherEditor.getElement() });
-      expect(highlightSignal).toBeDefined();
-      expect(highlightSignal).not.toBe(panelSignal);
-      expect(panelSignal.aborted).toBeFalse();
+      assert.notEqual(highlightSignal, undefined);
+      assert.notEqual(highlightSignal, panelSignal);
+      assert.equal(panelSignal.aborted, false);
       result.resolve({ symbolName: "main", references: [] });
       const panel = await pending;
-      expect(panel).not.toBe(otherPanel);
-      expect(workspace.paneForItem(panel)).toBe(workspace.paneForItem(editor));
-      expect(panel.symbolName).toBe("main");
-      expect(panel.overridable).toBeTrue();
+      assert.notEqual(panel, otherPanel);
+      assert.equal(workspace.paneForItem(panel), workspace.paneForItem(editor));
+      assert.equal(panel.symbolName, "main");
+      assert.equal(panel.overridable, true);
 
-      expect(await request(manager, editor)).toBe(panel);
-      expect(panel.symbolName).toBe("main updated");
-      expect(workspace.paneForItem(otherPanel)).toBe(detachedPane);
-      expect(otherPanel.editor).toBe(otherEditor);
-      expect(otherPanel.symbolName).toBe("detached");
-      expect(otherPanel.marker).toBe(otherMarker);
-      expect(otherMarker.isDestroyed()).toBeFalse();
+      assert.equal(await request(manager, editor), panel);
+      assert.equal(panel.symbolName, "main updated");
+      assert.equal(workspace.paneForItem(otherPanel), detachedPane);
+      assert.equal(otherPanel.editor, otherEditor);
+      assert.equal(otherPanel.symbolName, "detached");
+      assert.equal(otherPanel.marker, otherMarker);
+      assert.equal(otherMarker.isDestroyed(), false);
     } finally {
       result.resolve(null);
       await pending;
@@ -142,8 +147,7 @@ describe("Reference panel opening ownership", () => {
   });
 
   for (const returnToOrigin of [false, true]) {
-    it(`discards delayed panel results after the source moves${returnToOrigin ? " away and back" : " to another window"}`, async () => {
-      jasmine.useRealClock();
+    it(`discards delayed panel results after the source moves${returnToOrigin ? " away and back" : " to another window"}`, async (t) => {
       const workspace = lumine.workspace;
       const origin = workspace.paneForItem(editor);
       const detached = await workspace.openEditorWindow({ show: false });
@@ -158,22 +162,22 @@ describe("Reference panel opening ownership", () => {
           return result.promise;
         },
       });
-      const open = spyOn(workspace, "open").and.callThrough();
+      const open = t.mock.method(workspace, "open");
       const pending = lumine.commands.dispatch(editor.getElement(), "find-references:show-panel");
       try {
         await entered.promise;
         await workspace.movePaneItem(editor, { targetPane: destination });
-        expect(workspace.paneForItem(editor)).toBe(destination);
+        assert.equal(workspace.paneForItem(editor), destination);
         if (returnToOrigin) {
           await workspace.movePaneItem(editor, { targetPane: origin });
-          expect(workspace.paneForItem(editor)).toBe(origin);
+          assert.equal(workspace.paneForItem(editor), origin);
         }
         result.resolve({ symbolName: "obsolete", references: [] });
         await pending;
-        expect(open).not.toHaveBeenCalled();
-        expect(View.instances.size).toBe(0);
-        expect(View.pendingContexts.size).toBe(0);
-        expect(manager.pendingPanelMarkers.size).toBe(0);
+        assert.equal(open.mock.callCount(), 0);
+        assert.ok(View.instances.size === 0);
+        assert.ok(View.pendingContexts.size === 0);
+        assert.ok(manager.pendingPanelMarkers.size === 0);
       } finally {
         result.resolve(null);
         await pending;
@@ -182,27 +186,27 @@ describe("Reference panel opening ownership", () => {
     });
   }
 
-  it("checks only owned result views and resolves multiple unpinned views in tab order", async () => {
+  it("checks only owned result views and resolves multiple unpinned views in tab order", async (t) => {
     const workspace = lumine.workspace;
     const first = await request(manager, editor);
     first.togglePinned();
     const second = await request(manager, editor);
     const pane = workspace.paneForItem(first);
-    expect(workspace.paneForItem(second)).toBe(pane);
+    assert.equal(workspace.paneForItem(second), pane);
     const window = pane.getContainer().getWindow();
-    const scan = spyOn(workspace, "getPaneItems").and.callThrough();
-    const tabs = spyOn(pane, "getItems").and.callThrough();
-    const panes = spyOn(workspace, "getPanes").and.callThrough();
-    expect(manager.reusablePanel(View, window)).toBe(second);
-    expect(scan).not.toHaveBeenCalled();
-    expect(tabs).not.toHaveBeenCalled();
-    expect(panes).not.toHaveBeenCalled();
+    const scan = t.mock.method(workspace, "getPaneItems");
+    const tabs = t.mock.method(pane, "getItems");
+    const panes = t.mock.method(workspace, "getPanes");
+    assert.equal(manager.reusablePanel(View, window), second);
+    assert.equal(scan.mock.callCount(), 0);
+    assert.equal(tabs.mock.callCount(), 0);
+    assert.equal(panes.mock.callCount(), 0);
 
     first.togglePinned();
     pane.moveItem(second, 0);
-    expect(await request(manager, editor)).toBe(second);
+    assert.equal(await request(manager, editor), second);
     pane.moveItem(first, 0);
-    expect(await request(manager, editor)).toBe(first);
+    assert.equal(await request(manager, editor), first);
   });
 
   it("keeps a panel adopted by a newer lookup during the previous marker's close", async () => {
@@ -219,108 +223,112 @@ describe("Reference panel opening ownership", () => {
     const closing = panel.close();
     try {
       await entered.promise;
-      expect(await request(manager, editor)).toBe(panel);
-      expect(previousMarker.isDestroyed()).toBeTrue();
+      assert.equal(await request(manager, editor), panel);
+      assert.equal(previousMarker.isDestroyed(), true);
     } finally {
       release.resolve();
       listener.dispose();
       await closing;
     }
-    expect(panel.isDestroyed()).toBeFalse();
-    expect(panel.marker.isDestroyed()).toBeFalse();
-    expect(workspace.getPaneItemForURI(panel.uri)).toBe(panel);
+    assert.equal(panel.isDestroyed(), false);
+    assert.equal(panel.marker.isDestroyed(), false);
+    assert.equal(workspace.getPaneItemForURI(panel.uri), panel);
   });
 
-  it("retires the origin and orphan after the opener consumes a cancelled request", async () => {
+  it("retires the origin and orphan after the opener consumes a cancelled request", async (t) => {
     let panel;
-    spyOn(lumine.workspace, "open").and.callFake(async (uri) => {
+    t.mock.method(lumine.workspace, "open", async (uri) => {
       panel = new View(uri);
       return null;
     });
-    expect(await request(manager, editor)).toBeNull();
-    expect(panel.isDestroyed()).toBeTrue();
-    expect(panel.marker.isDestroyed()).toBeTrue();
-    expect(View.instances.has(panel.uri)).toBeFalse();
-    expect(View.pendingContexts.size).toBe(0);
-    expect(manager.pendingPanelMarkers.size).toBe(0);
+    assert.equal(await request(manager, editor), null);
+    assert.equal(panel.isDestroyed(), true);
+    assert.equal(panel.marker.isDestroyed(), true);
+    assert.equal(View.instances.has(panel.uri), false);
+    assert.ok(View.pendingContexts.size === 0);
+    assert.ok(manager.pendingPanelMarkers.size === 0);
   });
 
-  it("reports a rejected new opening and releases its pending context and origin marker", async () => {
+  it("reports a rejected new opening and releases its pending context and origin marker", async (t) => {
     let marker;
-    spyOn(lumine.workspace, "open").and.callFake(async (uri) => {
+    t.mock.method(lumine.workspace, "open", async (uri) => {
       marker = View.pendingContexts.get(uri).marker;
       throw new Error("Failed asynchronous opening");
     });
-    const errors = spyOn(manager, "showProviderError").and.callThrough();
-    expect(await request(manager, editor)).toBeNull();
-    expect(errors).toHaveBeenCalledTimes(1);
-    expect(View.pendingContexts.size).toBe(0);
-    expect(marker.isDestroyed()).toBe(true);
-    expect(manager.pendingPanelMarkers.size).toBe(0);
+    const errors = t.mock.method(manager, "showProviderError");
+    assert.equal(await request(manager, editor), null);
+    assert.equal(errors.mock.callCount(), 1);
+    assert.ok(View.pendingContexts.size === 0);
+    assert.equal(marker.isDestroyed(), true);
+    assert.ok(manager.pendingPanelMarkers.size === 0);
   });
 
-  it("retires a newly constructed view when opening fails after the opener consumed its context", async () => {
+  it("retires a newly constructed view when opening fails after the opener consumed its context", async (t) => {
     let panel;
-    spyOn(lumine.workspace, "open").and.callFake(async (uri) => {
+    t.mock.method(lumine.workspace, "open", async (uri) => {
       panel = new View(uri);
       throw new Error("Failed after construction");
     });
-    expect(await request(manager, editor)).toBeNull();
-    expect(panel.isDestroyed()).toBe(true);
-    expect(panel.marker.isDestroyed()).toBe(true);
-    expect(View.instances.has(panel.uri)).toBe(false);
-    expect(View.pendingContexts.size).toBe(0);
+    assert.equal(await request(manager, editor), null);
+    assert.equal(panel.isDestroyed(), true);
+    assert.equal(panel.marker.isDestroyed(), true);
+    assert.equal(View.instances.has(panel.uri), false);
+    assert.ok(View.pendingContexts.size === 0);
   });
 
-  it("retains an already adopted live panel and marker when bringing it forward rejects", async () => {
+  it("retains an already adopted live panel and marker when bringing it forward rejects", async (t) => {
     const panel = await request(manager, editor);
     const previousMarker = panel.marker;
     let adoptedMarker;
-    const opening = spyOn(lumine.workspace, "open").and.callFake(async (item) => {
-      expect(item).toBe(panel);
+    const opening = t.mock.method(lumine.workspace, "open", async (item) => {
+      assert.equal(item, panel);
       adoptedMarker = item.marker;
       throw new Error("Failed to reveal existing panel");
     });
-    const errors = spyOn(manager, "showProviderError").and.callThrough();
-    expect(await request(manager, editor)).toBeNull();
-    expect(opening).toHaveBeenCalledTimes(1);
-    expect(errors).toHaveBeenCalledTimes(1);
-    expect(panel.isDestroyed()).toBe(false);
-    expect(panel.marker).toBe(adoptedMarker);
-    expect(adoptedMarker.isDestroyed()).toBe(false);
-    expect(previousMarker.isDestroyed()).toBe(true);
-    expect(View.instances.get(panel.uri)).toBe(panel);
-    expect(manager.pendingPanelMarkers.size).toBe(0);
+    const errors = t.mock.method(manager, "showProviderError");
+    assert.equal(await request(manager, editor), null);
+    assert.equal(opening.mock.callCount(), 1);
+    assert.equal(errors.mock.callCount(), 1);
+    assert.equal(panel.isDestroyed(), false);
+    assert.equal(panel.marker, adoptedMarker);
+    assert.equal(adoptedMarker.isDestroyed(), false);
+    assert.equal(previousMarker.isDestroyed(), true);
+    assert.equal(View.instances.get(panel.uri), panel);
+    assert.ok(manager.pendingPanelMarkers.size === 0);
   });
 
-  it("does not destroy a later reused context when an older opening rejects", async () => {
+  it("does not destroy a later reused context when an older opening rejects", async (t) => {
     const panel = await request(manager, editor);
     let rejectOld;
     let entered;
     const started = new Promise((resolve) => (entered = resolve));
-    const opening = spyOn(lumine.workspace, "open").and.callFake(() => {
+    const opening = t.mock.method(lumine.workspace, "open", () => {
       entered();
       return new Promise((_resolve, reject) => (rejectOld = reject));
     });
-    const errors = spyOn(manager, "showProviderError").and.callThrough();
+    const errors = t.mock.method(manager, "showProviderError");
     const previous = request(manager, editor);
     await started;
     const previousMarker = panel.marker;
-    opening.and.resolveTo(panel);
-    expect(await request(manager, editor)).toBe(panel);
+    opening.mock.mockImplementation(
+      ((value) => () => {
+        return Promise.resolve(value);
+      })(panel),
+    );
+    assert.equal(await request(manager, editor), panel);
     const currentMarker = panel.marker;
     rejectOld(new Error("Obsolete opening failed"));
-    expect(await previous).toBeNull();
-    expect(errors).not.toHaveBeenCalled();
-    expect(panel.marker).toBe(currentMarker);
-    expect(currentMarker.isDestroyed()).toBe(false);
-    expect(previousMarker.isDestroyed()).toBe(true);
-    expect(panel.isDestroyed()).toBe(false);
+    assert.equal(await previous, null);
+    assert.equal(errors.mock.callCount(), 0);
+    assert.equal(panel.marker, currentMarker);
+    assert.equal(currentMarker.isDestroyed(), false);
+    assert.equal(previousMarker.isDestroyed(), true);
+    assert.equal(panel.isDestroyed(), false);
   });
 
-  it("preserves a replacement pending context while retiring only the failed request's marker", async () => {
+  it("preserves a replacement pending context while retiring only the failed request's marker", async (t) => {
     let uri, originalMarker, replacement;
-    spyOn(lumine.workspace, "open").and.callFake(async (openingURI) => {
+    t.mock.method(lumine.workspace, "open", async (openingURI) => {
       uri = openingURI;
       originalMarker = View.pendingContexts.get(uri).marker;
       replacement = {
@@ -335,9 +343,9 @@ describe("Reference panel opening ownership", () => {
       View.setReferences(uri, replacement);
       throw new Error("Failed after context replacement");
     });
-    expect(await request(manager, editor)).toBeNull();
-    expect(View.pendingContexts.get(uri)).toBe(replacement);
-    expect(replacement.marker.isDestroyed()).toBe(false);
-    expect(originalMarker.isDestroyed()).toBe(true);
+    assert.equal(await request(manager, editor), null);
+    assert.equal(View.pendingContexts.get(uri), replacement);
+    assert.equal(replacement.marker.isDestroyed(), false);
+    assert.equal(originalMarker.isDestroyed(), true);
   });
 });

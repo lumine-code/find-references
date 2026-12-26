@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const { CompositeDisposable, Emitter } = require("lumine");
 
 describe("find-references marker layer", () => {
@@ -10,7 +12,7 @@ describe("find-references marker layer", () => {
 
   // Minimal stand-in for the layer object a marker host passes to `initialize`
   // and `getItems` (see lib/layer.js in the marker package).
-  function makeLayer(targetEditor) {
+  function makeLayer(t, targetEditor) {
     const fake = {
       editor: targetEditor,
       props: provider,
@@ -18,7 +20,7 @@ describe("find-references marker layer", () => {
       items: [],
       disposables: new CompositeDisposable(),
     };
-    fake.update = jasmine.createSpy("update").and.callFake(() => {
+    fake.update = t.mock.fn(() => {
       const items = provider.getItems(fake);
       if (items) {
         fake.items = items;
@@ -46,8 +48,8 @@ describe("find-references marker layer", () => {
     };
   }
 
-  beforeEach(async () => {
-    jasmine.attachToDOM(lumine.views.getView(lumine.workspace));
+  beforeEach(async (t) => {
+    globalThis.attachToDOM(lumine.views.getView(lumine.workspace));
     const pack = await lumine.packages.activatePackage("find-references");
     mainModule = pack.mainModule;
     // Detach the connection activate() made to the real manager, so the specs
@@ -57,7 +59,7 @@ describe("find-references marker layer", () => {
     editor = await lumine.workspace.open();
     editor.setText(Array(50).fill("hello world").join("\n"));
     layers = [];
-    layer = makeLayer(editor);
+    layer = makeLayer(t, editor);
     service = makeFakeService();
     consumerDisposable = mainModule.markerLayer.connect(service);
   });
@@ -79,14 +81,14 @@ describe("find-references marker layer", () => {
   }
 
   it("activates and provides a marker layer descriptor", () => {
-    expect(lumine.packages.isPackageActive("find-references")).toBe(true);
-    expect(provider.name).toBe("references");
-    expect(typeof provider.description).toBe("string");
-    expect(provider.merge).toBe(true);
-    expect(provider.enabled).toBe("find-references.marker.enabled");
-    expect(provider.threshold).toBe("find-references.marker.threshold");
-    expect(typeof provider.initialize).toBe("function");
-    expect(typeof provider.getItems).toBe("function");
+    assert.equal(lumine.packages.isPackageActive("find-references"), true);
+    assert.equal(provider.name, "references");
+    assert.equal(typeof provider.description, "string");
+    assert.equal(provider.merge, true);
+    assert.equal(provider.enabled, "find-references.marker.enabled");
+    assert.equal(provider.threshold, "find-references.marker.threshold");
+    assert.equal(typeof provider.initialize, "function");
+    assert.equal(typeof provider.getItems, "function");
   });
 
   it("pushes reference markers to the layer when the marks change", () => {
@@ -101,8 +103,8 @@ describe("find-references marker layer", () => {
       ],
     );
     service.emitter.emit("did-change-markers");
-    expect(layer.update).toHaveBeenCalled();
-    expect(layer.items).toEqual([
+    assert.ok(layer.update.mock.callCount() > 0);
+    assert.deepEqual(layer.items, [
       { row: 2, end: 2 },
       { row: 10, end: 11 },
     ]);
@@ -121,15 +123,15 @@ describe("find-references marker layer", () => {
       ],
     );
     service.emitter.emit("did-change-markers");
-    expect(layer.items).toEqual([
+    assert.deepEqual(layer.items, [
       { row: 20, end: 20 },
       { row: 3, end: 3 },
     ]);
   });
 
-  it("defers a replacement burst to one read of the current markers at the host poll", () => {
-    const getMarkers = spyOn(service, "getMarkersForEditor").and.callThrough();
-    layer.update.and.stub();
+  it("defers a replacement burst to one read of the current markers at the host poll", (t) => {
+    const getMarkers = t.mock.method(service, "getMarkersForEditor");
+    layer.update.mock.mockImplementation(() => {});
     const initial = markRanges([
       [2, 0],
       [2, 5],
@@ -138,16 +140,16 @@ describe("find-references marker layer", () => {
     initial.clear();
     service.emitter.emit("did-change-markers");
     service.emitter.emit("did-change-markers");
-    expect(layer.update.calls.count()).toBeGreaterThan(0);
-    expect(getMarkers).not.toHaveBeenCalled();
+    assert.ok(layer.update.mock.callCount() > 0);
+    assert.equal(getMarkers.mock.callCount(), 0);
 
     // The LSP result may replace the marker layer before the host's frame.
     markRanges([
       [12, 0],
       [13, 5],
     ]);
-    expect(provider.getItems(layer)).toEqual([{ row: 12, end: 13 }]);
-    expect(getMarkers).toHaveBeenCalledTimes(1);
+    assert.deepEqual(provider.getItems(layer), [{ row: 12, end: 13 }]);
+    assert.equal(getMarkers.mock.callCount(), 1);
   });
 
   it("clears the layer when all marks are removed", () => {
@@ -156,40 +158,40 @@ describe("find-references marker layer", () => {
       [2, 5],
     ]);
     service.emitter.emit("did-change-markers");
-    expect(layer.items.length).toBe(1);
+    assert.equal(layer.items.length, 1);
 
     markerLayer.clear();
     service.emitter.emit("did-change-markers");
-    expect(layer.items).toEqual([]);
+    assert.deepEqual(layer.items, []);
   });
 
-  it("takes a fresh layer after the editor's layer detached", () => {
+  it("takes a fresh layer after the editor's layer detached", (t) => {
     // The layer detaches, then a new one attaches for the same editor. The
     // editor's entry is dropped on detach; holding on to the stale layer
     // would leave the new one unfed.
     layer.disposables.dispose();
-    expect(mainModule.markerLayer.layers.has(editor)).toBe(false);
+    assert.equal(mainModule.markerLayer.layers.has(editor), false);
 
-    const third = makeLayer(editor);
+    const third = makeLayer(t, editor);
     markRanges([
       [7, 0],
       [7, 5],
     ]);
     service.emitter.emit("did-change-markers");
-    expect(third.update).toHaveBeenCalled();
-    expect(third.items).toEqual([{ row: 7, end: 7 }]);
+    assert.ok(third.update.mock.callCount() > 0);
+    assert.deepEqual(third.items, [{ row: 7, end: 7 }]);
   });
 
-  it("seeds a newly attached layer from existing highlights without a change event", () => {
+  it("seeds a newly attached layer from existing highlights without a change event", (t) => {
     markRanges([
       [7, 0],
       [7, 5],
     ]);
     layer.disposables.dispose();
 
-    const attached = makeLayer(editor);
-    expect(attached.update).toHaveBeenCalled();
-    expect(attached.items).toEqual([{ row: 7, end: 7 }]);
+    const attached = makeLayer(t, editor);
+    assert.ok(attached.update.mock.callCount() > 0);
+    assert.deepEqual(attached.items, [{ row: 7, end: 7 }]);
   });
 
   it("seeds an existing layer when reconnecting to markers without a change event", () => {
@@ -200,27 +202,27 @@ describe("find-references marker layer", () => {
     ]);
     const replacementService = makeFakeService();
     replacementService.markerLayers.set(editor, markerLayer);
-    layer.update.calls.reset();
-    expect(layer.items).toEqual([]);
+    layer.update.mock.resetCalls();
+    assert.deepEqual(layer.items, []);
 
     consumerDisposable = mainModule.markerLayer.connect(replacementService);
-    expect(layer.update).toHaveBeenCalled();
-    expect(layer.items).toEqual([{ row: 12, end: 13 }]);
+    assert.ok(layer.update.mock.callCount() > 0);
+    assert.deepEqual(layer.items, [{ row: 12, end: 13 }]);
   });
 
   it("ignores events and disposal from an older connection to the same facade", () => {
     const previous = consumerDisposable;
     consumerDisposable = mainModule.markerLayer.connect(service);
-    layer.update.calls.reset();
+    layer.update.mock.resetCalls();
 
     // Only the current connection may invalidate, even while both subscribe.
     service.emitter.emit("did-change-markers");
-    expect(layer.update).toHaveBeenCalledTimes(1);
+    assert.equal(layer.update.mock.callCount(), 1);
     previous.dispose();
-    expect(mainModule.markerLayer.marksService).toBe(service);
-    layer.update.calls.reset();
+    assert.equal(mainModule.markerLayer.marksService, service);
+    layer.update.mock.resetCalls();
     service.emitter.emit("did-change-markers");
-    expect(layer.update).toHaveBeenCalledTimes(1);
+    assert.equal(layer.update.mock.callCount(), 1);
   });
 
   it("clears markers on disconnect and stops responding to the retired service", () => {
@@ -229,14 +231,14 @@ describe("find-references marker layer", () => {
       [7, 5],
     ]);
     service.emitter.emit("did-change-markers");
-    expect(layer.items.length).toBe(1);
-    layer.update.calls.reset();
+    assert.equal(layer.items.length, 1);
+    layer.update.mock.resetCalls();
     consumerDisposable.dispose();
-    expect(layer.update).toHaveBeenCalledTimes(1);
-    expect(layer.items).toEqual([]);
-    layer.update.calls.reset();
+    assert.equal(layer.update.mock.callCount(), 1);
+    assert.deepEqual(layer.items, []);
+    layer.update.mock.resetCalls();
     service.emitter.emit("did-change-markers");
-    expect(layer.update).not.toHaveBeenCalled();
-    expect(mainModule.markerLayer.marksService).toBeNull();
+    assert.equal(layer.update.mock.callCount(), 0);
+    assert.equal(mainModule.markerLayer.marksService, null);
   });
 });

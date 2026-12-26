@@ -1,12 +1,14 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { CompositeDisposable, Icon } = require("lumine");
 const etch = require("@lumine-code/etch");
-const removeTemporaryDirectory = require("./helpers/temporary-directory");
+const removeTemporaryDirectory = require("../helpers/temporary-directory");
 let ReferencesView;
 
-const packageRoot = path.join(__dirname, "..");
+const packageRoot = path.join(__dirname, "../..");
 
 // Flushes pending microtasks so async provider/render chains settle without
 // advancing the fake clock.
@@ -23,7 +25,7 @@ describe("find-references", () => {
   let mainModule, editor, disposables, delay, tempDir, alphaPath, betaPath;
 
   beforeEach(async () => {
-    jasmine.attachToDOM(lumine.views.getView(lumine.workspace));
+    globalThis.attachToDOM(lumine.views.getView(lumine.workspace));
     disposables = new CompositeDisposable();
     lumine.notifications.clear();
 
@@ -36,7 +38,7 @@ describe("find-references", () => {
 
     const pack = await lumine.packages.activatePackage(packageRoot);
     mainModule = pack.mainModule;
-    ReferencesView = require("../lib/references-view");
+    ReferencesView = require("../../lib/references-view");
     delay = lumine.config.get("find-references.delay");
 
     editor = await lumine.workspace.open(alphaPath);
@@ -53,7 +55,10 @@ describe("find-references", () => {
 
   it("registers file commands only on non-mini editors", () => {
     const commands = lumine.commands.findCommands({ target: lumine.views.getView(editor) });
-    expect(commands.some(({ name }) => name === "find-references:highlight")).toBe(true);
+    assert.equal(
+      commands.some(({ name }) => name === "find-references:highlight"),
+      true,
+    );
   });
 
   // A provider following the `find-references` service contract (see
@@ -104,18 +109,23 @@ describe("find-references", () => {
     };
   }
 
-  it("does not invoke providers or allocate reference markers for None", async () => {
-    const findReferences = jasmine.createSpy("find references").and.returnValue(makeResult());
+  it("does not invoke providers or allocate reference markers for None", async (t) => {
+    const findReferences = t.mock.fn(
+      ((value) => () => {
+        return value;
+      })(makeResult()),
+    );
     addProvider(findReferences);
     editor.setGrammar(lumine.grammars.nullGrammar);
-    const allocate = spyOn(editor, "addMarkerLayer").and.callThrough();
-    expect(
+    const allocate = t.mock.method(editor, "addMarkerLayer");
+    assert.equal(
       lumine.commands.canDispatch(editor.getElement(), "find-references:show-panel"),
-    ).toBeFalse();
-    expect(await mainModule.manager.findReferencesAtPosition(editor, [0, 1])).toBeNull();
+      false,
+    );
+    assert.equal(await mainModule.manager.findReferencesAtPosition(editor, [0, 1]), null);
     mainModule.manager.highlightReferences(editor, makeResult().references, true);
-    expect(findReferences).not.toHaveBeenCalled();
-    expect(allocate).not.toHaveBeenCalled();
+    assert.equal(findReferences.mock.callCount(), 0);
+    assert.equal(allocate.mock.callCount(), 0);
   });
 
   it("clears a retained None source and avoids previews of other None files", async () => {
@@ -125,129 +135,131 @@ describe("find-references", () => {
     other.setGrammar(lumine.grammars.nullGrammar);
     await mainModule.manager.requestReferencesForPanel({ target: editor.getElement() });
     const view = lumine.workspace.getPaneItems().find((item) => item instanceof ReferencesView);
-    expect(view.bufferCache.get(betaPath)).toBeNull();
-    expect(view.references.length).toBe(3);
+    assert.equal(view.bufferCache.get(betaPath), null);
+    assert.equal(view.references.length, 3);
     editor.setGrammar(lumine.grammars.nullGrammar);
     await microtasks();
-    expect(view.references).toEqual([]);
+    assert.deepEqual(view.references, []);
     editor.setGrammar(grammar);
     await microtasks();
-    expect(view.references.length).toBe(3);
+    assert.equal(view.references.length, 3);
   });
 
   describe("automatic highlighting", () => {
-    it("highlights references after the cursor rests and reports them via find-references.markers", async () => {
-      const findReferences = jasmine
-        .createSpy("findReferences")
-        .and.callFake(async () => makeResult());
+    let tick;
+    beforeEach((t) => {
+      t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+      tick = (ms) => t.mock.timers.tick(ms);
+    });
+    it("highlights references after the cursor rests and reports them via find-references.markers", async (t) => {
+      const findReferences = t.mock.fn(async () => makeResult());
       addProvider(findReferences);
       const marks = mainModule.provideFindReferencesMarkers();
-      const changed = jasmine.createSpy("changed");
+      const changed = t.mock.fn();
       disposables.add(marks.onDidChangeMarkers(changed));
 
       editor.setCursorBufferPosition([0, 2]);
       await microtasks();
-      expect(findReferences).not.toHaveBeenCalled();
+      assert.equal(findReferences.mock.callCount(), 0);
 
-      advanceClock(delay - 1);
+      tick(delay - 1);
       await microtasks();
-      expect(findReferences).not.toHaveBeenCalled();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.equal(findReferences.mock.callCount(), 0);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
 
-      advanceClock(1);
+      tick(1);
       await microtasks();
-      expect(findReferences).toHaveBeenCalled();
-      const [calledEditor, point] = findReferences.calls.mostRecent().args;
-      expect(calledEditor).toBe(editor);
-      expect(point.isEqual([0, 2])).toBe(true);
+      assert.ok(findReferences.mock.callCount() > 0);
+      const [calledEditor, point] = findReferences.mock.calls.at(-1).arguments;
+      assert.equal(calledEditor, editor);
+      assert.equal(point.isEqual([0, 2]), true);
 
       // The reference under the cursor is skipped by default, so only the
       // other in-file reference gets an occurrence marker; both service
       // surfaces report the change.
       const markers = marks.getMarkersForEditor(editor);
-      expect(markers.length).toBe(1);
-      expect(
+      assert.equal(markers.length, 1);
+      assert.equal(
         markers[0].getBufferRange().isEqual([
           [2, 0],
           [2, 5],
         ]),
-      ).toBe(true);
-      expect(changed).toHaveBeenCalled();
+        true,
+      );
+      assert.ok(changed.mock.callCount() > 0);
 
       // The markers carry a highlight layer decoration with the rebranded
       // class.
       const decoration = mainModule.manager.layerDecorationsForEditors.get(editor);
-      expect(decoration.getProperties().type).toBe("highlight");
-      expect(decoration.getProperties().class).toBe("find-references-reference");
+      assert.equal(decoration.getProperties().type, "highlight");
+      assert.equal(decoration.getProperties().class, "find-references-reference");
 
       // Existing markers remain until the next lookup replaces them.
-      changed.calls.reset();
+      changed.mock.resetCalls();
       editor.setCursorBufferPosition([1, 0]);
-      expect(marks.getMarkersForEditor(editor)).toEqual(markers);
-      expect(changed).not.toHaveBeenCalled();
+      assert.deepEqual(marks.getMarkersForEditor(editor), markers);
+      assert.equal(changed.mock.callCount(), 0);
     });
 
-    function addDeferredProvider() {
+    function addDeferredProvider(t) {
       const requests = [];
-      const findReferences = jasmine
-        .createSpy("findReferences")
-        .and.callFake(() => new Promise((resolve) => requests.push(resolve)));
+      const findReferences = t.mock.fn(() => new Promise((resolve) => requests.push(resolve)));
       addProvider(findReferences);
       return { requests, findReferences };
     }
 
-    it("keeps the same markers while moving within a symbol and awaiting the next result", async () => {
-      const { requests, findReferences } = addDeferredProvider();
+    it("keeps the same markers while moving within a symbol and awaiting the next result", async (t) => {
+      const { requests, findReferences } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
-      const changed = jasmine.createSpy("changed");
+      const changed = t.mock.fn();
       disposables.add(marks.onDidChangeMarkers(changed));
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
-      expect(markers.length).toBe(1);
-      changed.calls.reset();
+      assert.equal(markers.length, 1);
+      changed.mock.resetCalls();
 
       lumine.commands.dispatch(lumine.views.getView(editor), "core:move-right");
-      expect(editor.getCursorBufferPosition().isEqual([0, 3])).toBe(true);
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
-      expect(changed).not.toHaveBeenCalled();
+      assert.equal(editor.getCursorBufferPosition().isEqual([0, 3]), true);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
+      assert.equal(changed.mock.callCount(), 0);
 
-      advanceClock(delay - 1);
-      expect(findReferences.calls.count()).toBe(1);
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      tick(delay - 1);
+      assert.equal(findReferences.mock.callCount(), 1);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
 
-      advanceClock(1);
-      expect(findReferences.calls.count()).toBe(2);
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
-      expect(changed).not.toHaveBeenCalled();
+      tick(1);
+      assert.equal(findReferences.mock.callCount(), 2);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
+      assert.equal(changed.mock.callCount(), 0);
 
       requests[1](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
-      expect(changed).not.toHaveBeenCalled();
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
+      assert.equal(changed.mock.callCount(), 0);
     });
 
-    it("ignores an old result while the next cursor position is still debouncing", async () => {
-      const { requests } = addDeferredProvider();
+    it("ignores an old result while the next cursor position is still debouncing", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
 
       editor.setCursorBufferPosition([1, 0]);
-      advanceClock(delay);
+      tick(delay);
       editor.setCursorBufferPosition([1, 1]);
       requests[1](null);
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
 
-      advanceClock(delay);
+      tick(delay);
       requests[2]({
         references: [
           {
@@ -260,8 +272,8 @@ describe("find-references", () => {
         ],
       });
       await microtasks();
-      expect(marks.getMarkersForEditor(editor).length).toBe(1);
-      expect(
+      assert.equal(marks.getMarkersForEditor(editor).length, 1);
+      assert.equal(
         marks
           .getMarkersForEditor(editor)[0]
           .getBufferRange()
@@ -269,17 +281,18 @@ describe("find-references", () => {
             [1, 6],
             [1, 10],
           ]),
-      ).toBe(true);
+        true,
+      );
     });
 
-    it("does not replace a newer result with an older response", async () => {
-      const { requests } = addDeferredProvider();
+    it("does not replace a newer result with an older response", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       editor.setCursorBufferPosition([1, 0]);
-      advanceClock(delay);
+      tick(delay);
       requests[1]({
         references: [
           {
@@ -293,206 +306,207 @@ describe("find-references", () => {
       });
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
-      expect(markers.length).toBe(1);
+      assert.equal(markers.length, 1);
 
       requests[0](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)).toEqual(markers);
-      expect(
+      assert.deepEqual(marks.getMarkersForEditor(editor), markers);
+      assert.equal(
         markers[0].getBufferRange().isEqual([
           [1, 6],
           [1, 10],
         ]),
-      ).toBe(true);
+        true,
+      );
     });
 
     for (const [name, result] of [
       ["null", null],
       ["empty", { references: [] }],
     ]) {
-      it(`clears prior highlights in every editor when the latest result is ${name}`, async () => {
+      it(`clears prior highlights in every editor when the latest result is ${name}`, async (t) => {
         const betaEditor = await lumine.workspace.open(betaPath, { split: "right" });
         lumine.workspace.paneForItem(editor).activate();
-        const { requests } = addDeferredProvider();
+        const { requests } = addDeferredProvider(t);
         const marks = mainModule.provideFindReferencesMarkers();
 
         editor.setCursorBufferPosition([0, 2]);
-        advanceClock(delay);
+        tick(delay);
         requests[0](makeResult());
         await microtasks();
-        expect(marks.getMarkersForEditor(editor).length).toBe(1);
-        expect(marks.getMarkersForEditor(betaEditor).length).toBe(1);
+        assert.equal(marks.getMarkersForEditor(editor).length, 1);
+        assert.equal(marks.getMarkersForEditor(betaEditor).length, 1);
 
         editor.setCursorBufferPosition([1, 0]);
-        expect(marks.getMarkersForEditor(editor).length).toBe(1);
-        expect(marks.getMarkersForEditor(betaEditor).length).toBe(1);
-        advanceClock(delay);
+        assert.equal(marks.getMarkersForEditor(editor).length, 1);
+        assert.equal(marks.getMarkersForEditor(betaEditor).length, 1);
+        tick(delay);
         requests[1](result);
         await microtasks();
-        expect(marks.getMarkersForEditor(editor)).toEqual([]);
-        expect(marks.getMarkersForEditor(betaEditor)).toEqual([]);
-        expect(lumine.notifications.getNotifications().length).toBe(0);
+        assert.deepEqual(marks.getMarkersForEditor(editor), []);
+        assert.deepEqual(marks.getMarkersForEditor(betaEditor), []);
+        assert.ok(lumine.notifications.getNotifications().length === 0);
       });
     }
 
-    it("clears highlights on edits and ignores the pre-edit response", async () => {
-      const { requests } = addDeferredProvider();
+    it("clears highlights on edits and ignores the pre-edit response", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor).length).toBe(1);
+      assert.equal(marks.getMarkersForEditor(editor).length, 1);
 
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       editor.getBuffer().insert([1, 0], "changed ");
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
       requests[1](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
     });
 
-    it("clears highlights when adding another cursor and ignores the pending response", async () => {
-      const { requests } = addDeferredProvider();
+    it("clears highlights when adding another cursor and ignores the pending response", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor).length).toBe(1);
+      assert.equal(marks.getMarkersForEditor(editor).length, 1);
 
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       editor.addCursorAtBufferPosition([1, 0]);
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
       requests[1](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
     });
 
-    it("clears highlights when automatic highlighting is disabled and ignores pending results", async () => {
-      const { requests } = addDeferredProvider();
+    it("clears highlights when automatic highlighting is disabled and ignores pending results", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor).length).toBe(1);
+      assert.equal(marks.getMarkersForEditor(editor).length, 1);
 
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       lumine.config.set("find-references.autoHighlight", false);
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
       requests[1](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
     });
 
-    it("ignores a result from the previously active editor", async () => {
-      const { requests } = addDeferredProvider();
+    it("ignores a result from the previously active editor", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       const betaEditor = await lumine.workspace.open(betaPath);
       requests[0](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(betaEditor)).toEqual([]);
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(betaEditor), []);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
     });
 
-    it("clears highlights when there is no active text editor and ignores pending results", async () => {
-      const { requests } = addDeferredProvider();
+    it("clears highlights when there is no active text editor and ignores pending results", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor).length).toBe(1);
+      assert.equal(marks.getMarkersForEditor(editor).length, 1);
 
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       mainModule.manager.updateCurrentEditor(null);
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
       requests[1](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
     });
 
-    it("ignores a result after the package has deactivated", async () => {
-      const { requests } = addDeferredProvider();
+    it("ignores a result after the package has deactivated", async (t) => {
+      const { requests } = addDeferredProvider(t);
       const manager = mainModule.manager;
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       await lumine.packages.deactivatePackage("find-references");
       requests[0](makeResult());
       await microtasks();
-      expect(manager.getMarkersForEditor(editor)).toEqual([]);
-      expect(manager.markerLayersForEditors.size).toBe(0);
+      assert.deepEqual(manager.getMarkersForEditor(editor), []);
+      assert.ok(manager.markerLayersForEditors.size === 0);
     });
 
-    it("keeps highlights when a panel request supersedes a pending highlight request", async () => {
-      const { requests, findReferences } = addDeferredProvider();
+    it("keeps highlights when a panel request supersedes a pending highlight request", async (t) => {
+      const { requests, findReferences } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
 
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       lumine.commands.dispatch(lumine.views.getView(editor), "find-references:show-panel");
-      const highlight = findReferences.calls.argsFor(1)[2];
-      const panel = findReferences.calls.argsFor(2)[2];
-      expect(highlight.intent).toBe("highlight");
-      expect(highlight.signal.aborted).toBeTrue();
-      expect(panel.intent).toBe("panel");
-      expect(panel.signal.aborted).toBeFalse();
+      const highlight = findReferences.mock.calls[1].arguments[2];
+      const panel = findReferences.mock.calls[2].arguments[2];
+      assert.equal(highlight.intent, "highlight");
+      assert.equal(highlight.signal.aborted, true);
+      assert.equal(panel.intent, "panel");
+      assert.equal(panel.signal.aborted, false);
       requests[1](null);
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
       requests[2](null);
       await microtasks();
-      advanceClock(delay);
-      expect(findReferences.calls.count()).toBe(3);
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      tick(delay);
+      assert.equal(findReferences.mock.callCount(), 3);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
 
       editor.setCursorBufferPosition([0, 4]);
       lumine.commands.dispatch(lumine.views.getView(editor), "find-references:show-panel");
       requests[3](null);
       await microtasks();
-      advanceClock(delay);
-      expect(findReferences.calls.count()).toBe(4);
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      tick(delay);
+      assert.equal(findReferences.mock.callCount(), 4);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
     });
 
-    it("keeps highlights when a panel refresh supersedes a pending highlight request", async () => {
-      const { requests, findReferences } = addDeferredProvider();
+    it("keeps highlights when a panel refresh supersedes a pending highlight request", async (t) => {
+      const { requests, findReferences } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       requests[0](makeResult());
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
 
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       const refresh = mainModule.manager.findReferencesAtPosition(
         editor,
         editor.getCursorBufferPosition(),
       );
       requests[1](null);
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
       requests[2](null);
       await refresh;
 
@@ -503,11 +517,11 @@ describe("find-references", () => {
       );
       requests[3](null);
       await nextRefresh;
-      advanceClock(delay);
-      expect(findReferences.calls.count()).toBe(5);
+      tick(delay);
+      assert.equal(findReferences.mock.callCount(), 5);
       requests[4](makeResult());
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)[0]).toBe(markers[0]);
+      assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
     });
 
     it("highlights on command even when autoHighlight is disabled", async () => {
@@ -516,28 +530,32 @@ describe("find-references", () => {
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([1, 2]);
-      advanceClock(delay + 1);
+      tick(delay + 1);
       await microtasks();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
 
       lumine.commands.dispatch(lumine.views.getView(editor), "find-references:highlight");
       await microtasks();
       // The cursor sits inside no reference, so both in-file references get
       // markers.
-      expect(marks.getMarkersForEditor(editor).length).toBe(2);
+      assert.equal(marks.getMarkersForEditor(editor).length, 2);
     });
 
-    it("does nothing when the provider resolves null", async () => {
-      const findReferences = jasmine.createSpy("findReferences").and.resolveTo(null);
+    it("does nothing when the provider resolves null", async (t) => {
+      const findReferences = t.mock.fn(
+        ((value) => () => {
+          return Promise.resolve(value);
+        })(null),
+      );
       addProvider(findReferences);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       await microtasks();
-      expect(findReferences).toHaveBeenCalled();
-      expect(marks.getMarkersForEditor(editor)).toEqual([]);
-      expect(lumine.notifications.getNotifications().length).toBe(0);
+      assert.ok(findReferences.mock.callCount() > 0);
+      assert.deepEqual(marks.getMarkersForEditor(editor), []);
+      assert.ok(lumine.notifications.getNotifications().length === 0);
     });
 
     it("shows one dismissable error notification when the provider rejects", async () => {
@@ -546,26 +564,26 @@ describe("find-references", () => {
       });
 
       editor.setCursorBufferPosition([0, 2]);
-      advanceClock(delay);
+      tick(delay);
       await microtasks();
       let notifications = lumine.notifications.getNotifications();
-      expect(notifications.length).toBe(1);
-      expect(notifications[0].getType()).toBe("error");
-      expect(notifications[0].isDismissable()).toBe(true);
-      expect(notifications[0].getOptions().detail).toBe("no can do");
+      assert.equal(notifications.length, 1);
+      assert.equal(notifications[0].getType(), "error");
+      assert.equal(notifications[0].isDismissable(), true);
+      assert.equal(notifications[0].getOptions().detail, "no can do");
 
       // Repeated failures reuse the open notification instead of stacking.
       editor.setCursorBufferPosition([2, 2]);
-      advanceClock(delay);
+      tick(delay);
       await microtasks();
-      expect(lumine.notifications.getNotifications().length).toBe(1);
+      assert.equal(lumine.notifications.getNotifications().length, 1);
 
       // Once dismissed, the next failure may raise a fresh one.
       notifications[0].dismiss();
       editor.setCursorBufferPosition([0, 3]);
-      advanceClock(delay);
+      tick(delay);
       await microtasks();
-      expect(lumine.notifications.getNotifications().length).toBe(2);
+      assert.equal(lumine.notifications.getNotifications().length, 2);
     });
   });
 
@@ -602,31 +620,35 @@ describe("find-references", () => {
       const sample = panel.references[0];
       panel.refs.results.style.cssText = "height:180px;flex:none;overflow:auto";
       await panel.update({ references: Array.from({ length: 5000 }, () => ({ ...sample })) });
-      expect(panel.element.querySelectorAll(".match-row").length).toBeLessThan(80);
+      assert.ok(panel.element.querySelectorAll(".match-row").length < 80);
       panel.moveTo(5000);
-      expect(panel.activeElement.dataset.navigationIndex).toBe("5000");
+      assert.equal(panel.activeElement.dataset.navigationIndex, "5000");
       await panel.setGroupCollapsed(0, true);
-      expect(panel.element.querySelectorAll(".match-row").length).toBe(0);
-      expect(panel.activeNavigationIndex).toBe(0);
+      assert.ok(panel.element.querySelectorAll(".match-row").length === 0);
+      assert.ok(panel.activeNavigationIndex === 0);
       await panel.setGroupCollapsed(0, false);
       panel.moveBy(1);
-      expect(panel.activeElement.matches(".match-row")).toBeTrue();
+      assert.equal(panel.activeElement.matches(".match-row"), true);
     });
 
     it("renders grouped results and opens a reference on click", async () => {
       editor.setCursorBufferPosition([2, 2]);
       const panel = await showPanel();
-      expect(panel).toBeDefined();
-      expect(panel.getTitle()).toContain("hello");
-      expect(panel.serialize).toBeUndefined();
+      assert.notEqual(panel, undefined);
+      assert.ok(panel.getTitle().includes("hello"));
+      assert.equal(panel.serialize, undefined);
 
-      expect(panel.element.querySelectorAll("li.list-nested-item").length).toBe(2);
+      assert.equal(panel.element.querySelectorAll("li.list-nested-item").length, 2);
       const rows = Array.from(panel.element.querySelectorAll("li.match-row"));
-      expect(rows.length).toBe(3);
-      expect(panel.element.querySelector(".preview-count").textContent).toContain(
-        "3 results found in 2 files",
+      assert.equal(rows.length, 3);
+      assert.ok(
+        panel.element
+          .querySelector(".preview-count")
+          .textContent.includes("3 results found in 2 files"),
       );
-      expect(panel.element.querySelector(".reference-group-icon.icon-file-text")).toExist();
+      assert.ok(
+        panel.element.querySelector(".reference-group-icon.icon-file-text") instanceof HTMLElement,
+      );
       disposables.add(
         lumine.icons.addProvider(
           {
@@ -640,20 +662,22 @@ describe("find-references", () => {
           { priority: 100 },
         ),
       );
-      expect(panel.element.querySelector(".reference-group-icon.icon-flame")).toExist();
+      assert.ok(
+        panel.element.querySelector(".reference-group-icon.icon-flame") instanceof HTMLElement,
+      );
 
       // Rows preview the buffer line with the matched segment highlighted.
       const alphaRow = rows.find((row) => row.dataset.filePath === alphaPath);
-      expect(alphaRow.querySelector(".preview").textContent).toBe("hello world");
-      expect(alphaRow.querySelector(".match").textContent).toBe("hello");
+      assert.equal(alphaRow.querySelector(".preview").textContent, "hello world");
+      assert.equal(alphaRow.querySelector(".match").textContent, "hello");
 
       // A click on a row jumps to the reference.
       const betaRow = rows.find((row) => row.dataset.filePath === betaPath);
       betaRow.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
       await microtasks();
       const active = lumine.workspace.getActiveTextEditor();
-      expect(active.getPath()).toBe(betaPath);
-      expect(
+      assert.equal(active.getPath(), betaPath);
+      assert.equal(
         active
           .getLastSelection()
           .getBufferRange()
@@ -661,7 +685,8 @@ describe("find-references", () => {
             [1, 4],
             [1, 9],
           ]),
-      ).toBe(true);
+        true,
+      );
     });
 
     it("navigates with core commands and opens the selected row on confirm", async () => {
@@ -675,8 +700,8 @@ describe("find-references", () => {
       await microtasks();
 
       const active = lumine.workspace.getActiveTextEditor();
-      expect(active.getPath()).toBe(alphaPath);
-      expect(
+      assert.equal(active.getPath(), alphaPath);
+      assert.equal(
         active
           .getLastSelection()
           .getBufferRange()
@@ -684,11 +709,11 @@ describe("find-references", () => {
             [0, 0],
             [0, 5],
           ]),
-      ).toBe(true);
+        true,
+      );
     });
 
     it("opens a reference in the detached results window and reuses its open editor", async () => {
-      jasmine.useRealClock();
       const workspace = lumine.workspace;
       const panel = await showPanel();
       const mainWindow = workspace.getMainWindow();
@@ -701,20 +726,20 @@ describe("find-references", () => {
         await workspace.movePaneItem(panel, { targetPane: destination });
         mainPane.activateItem(editor);
         mainPane.activate();
-        expect(workspace.getActivePane().getContainer().getWindow()).toBe(mainWindow);
+        assert.equal(workspace.getActivePane().getContainer().getWindow(), mainWindow);
 
         selectReference(panel, betaPath);
         await lumine.commands.dispatch(panel.element, "core:confirm");
         const opened = destination.itemForURI(betaPath);
-        expect(workspace.isTextEditor(opened)).toBe(true);
-        expect(opened).not.toBe(original);
-        expect(opened.getSelectedText()).toBe("hello");
-        expect(mainPane.itemForURI(betaPath)).toBe(original);
+        assert.equal(workspace.isTextEditor(opened), true);
+        assert.notEqual(opened, original);
+        assert.equal(opened.getSelectedText(), "hello");
+        assert.equal(mainPane.itemForURI(betaPath), original);
 
         lumine.config.set("find-references.splitDirection", "right");
         await lumine.commands.dispatch(panel.element, "core:confirm");
-        expect(detached.getEditorContainer().getPanes()).toEqual([destination]);
-        expect(destination.itemForURI(betaPath)).toBe(opened);
+        assert.deepEqual(detached.getEditorContainer().getPanes(), [destination]);
+        assert.equal(destination.itemForURI(betaPath), opened);
       } finally {
         lumine.config.set("find-references.splitDirection", previousSplit);
         await workspace.discardEditorWindows();
@@ -722,7 +747,6 @@ describe("find-references", () => {
     });
 
     it("opens an unopened reference in the existing opposite sibling", async () => {
-      jasmine.useRealClock();
       const workspace = lumine.workspace;
       const previousSplit = lumine.config.get("find-references.splitDirection");
       try {
@@ -730,8 +754,8 @@ describe("find-references", () => {
         const source = workspace.paneForItem(editor);
         const panel = await showPanel();
         const panelPane = workspace.paneForItem(panel);
-        expect(panelPane).not.toBe(source);
-        expect(panelPane.findLeftmostSibling()).toBe(source);
+        assert.notEqual(panelPane, source);
+        assert.equal(panelPane.findLeftmostSibling(), source);
 
         const target = path.join(tempDir, "unopened.js");
         const { range } = panel.references.find((reference) => reference.path === betaPath);
@@ -741,15 +765,14 @@ describe("find-references", () => {
         const panes = source.getContainer().getPanes().slice();
 
         await lumine.commands.dispatch(panel.element, "core:confirm");
-        expect(source.getContainer().getPanes()).toEqual(panes);
-        expect(source.itemForURI(target)?.getSelectedText()).toBe("hello");
+        assert.deepEqual(source.getContainer().getPanes(), panes);
+        assert.equal(source.itemForURI(target)?.getSelectedText(), "hello");
       } finally {
         lumine.config.set("find-references.splitDirection", previousSplit);
       }
     });
 
-    it("cancels a late reference when the user has activated another pane", async () => {
-      jasmine.useRealClock();
+    it("cancels a late reference when the user has activated another pane", async (t) => {
       const workspace = lumine.workspace;
       const panel = await showPanel();
       const origin = workspace.paneForItem(panel);
@@ -769,7 +792,7 @@ describe("find-references", () => {
       const opened = Promise.withResolvers();
       const release = Promise.withResolvers();
       const openTextFile = workspace.openTextFile.bind(workspace);
-      spyOn(workspace, "openTextFile").and.callFake(async (uri, ...args) => {
+      t.mock.method(workspace, "openTextFile", async (uri, ...args) => {
         if (uri === target) {
           opened.resolve();
           await release.promise;
@@ -784,12 +807,12 @@ describe("find-references", () => {
         release.resolve();
         await confirmation;
 
-        expect(origin.itemForURI(target)).toBeUndefined();
-        expect(origin.getPendingItem()).toBe(preview);
-        expect(origin.itemForURI(betaPath)).toBe(preview);
-        expect(origin.getActiveItem()).toBe(panel);
-        expect(elsewhere.getActiveItem()).toBe(other);
-        expect(workspace.getActivePane()).toBe(elsewhere);
+        assert.equal(origin.itemForURI(target), undefined);
+        assert.equal(origin.getPendingItem(), preview);
+        assert.equal(origin.itemForURI(betaPath), preview);
+        assert.equal(origin.getActiveItem(), panel);
+        assert.equal(elsewhere.getActiveItem(), other);
+        assert.equal(workspace.getActivePane(), elsewhere);
       } finally {
         release.resolve();
         await confirmation;
@@ -798,111 +821,131 @@ describe("find-references", () => {
     });
 
     for (const retirement of ["close", "move", "replace the results"]) {
-      it(`cancels a held reference open when the results ${retirement}`, async () => {
+      it(`cancels a held reference open when the results ${retirement}`, async (t) => {
         const workspace = lumine.workspace;
         const panel = await showPanel();
         selectReference(panel, betaPath);
         const pane = workspace.paneForItem(panel);
         let release;
-        const open = spyOn(workspace, "open").and.callFake(
+        const open = t.mock.method(
+          workspace,
+          "open",
           () => new Promise((resolve) => (release = resolve)),
         );
-        const unfold = spyOn(editor, "unfoldBufferRow");
-        const select = spyOn(editor.getLastSelection(), "setBufferRange");
-        const scroll = spyOn(editor, "scrollToZone");
+        const unfold = t.mock.method(editor, "unfoldBufferRow", () => {});
+        const select = t.mock.method(editor.getLastSelection(), "setBufferRange", () => {});
+        const scroll = t.mock.method(editor, "scrollToZone", () => {});
         const opening = lumine.commands.dispatch(panel.element, "core:confirm");
-        const { signal } = open.calls.mostRecent().args[1];
-        expect(signal.aborted).toBeFalse();
+        const { signal } = open.mock.calls.at(-1).arguments[1];
+        assert.equal(signal.aborted, false);
         try {
           if (retirement === "close") await pane.destroyItem(panel, true);
           else if (retirement === "move")
             await workspace.movePaneItem(panel, { splitDirection: "right" });
           else await panel.update({ references: panel.references.slice() });
-          expect(signal.aborted).toBeTrue();
+          assert.equal(signal.aborted, true);
         } finally {
           release(editor);
           await opening;
         }
-        expect(unfold).not.toHaveBeenCalled();
-        expect(select).not.toHaveBeenCalled();
-        expect(scroll).not.toHaveBeenCalled();
+        assert.equal(unfold.mock.callCount(), 0);
+        assert.equal(select.mock.callCount(), 0);
+        assert.equal(scroll.mock.callCount(), 0);
       });
     }
 
-    it("does not apply an older confirmation once a new reference is requested", async () => {
+    it("does not apply an older confirmation once a new reference is requested", async (t) => {
       const panel = await showPanel();
       const pending = [];
-      spyOn(lumine.workspace, "open").and.callFake(
+      t.mock.method(
+        lumine.workspace,
+        "open",
         (filePath, { signal }) =>
           new Promise((resolve) => pending.push({ resolve, signal, filePath })),
       );
-      const select = spyOn(editor.getLastSelection(), "setBufferRange").and.callThrough();
+      const select = t.mock.method(editor.getLastSelection(), "setBufferRange");
       selectReference(panel, betaPath);
       const older = lumine.commands.dispatch(panel.element, "core:confirm");
       selectReference(panel, alphaPath);
       const newer = lumine.commands.dispatch(panel.element, "core:confirm");
-      expect(pending.map(({ filePath }) => filePath)).toEqual([betaPath, alphaPath]);
-      expect(pending[0].signal.aborted).toBeTrue();
-      expect(pending[1].signal.aborted).toBeFalse();
+      assert.deepEqual(
+        pending.map(({ filePath }) => filePath),
+        [betaPath, alphaPath],
+      );
+      assert.equal(pending[0].signal.aborted, true);
+      assert.equal(pending[1].signal.aborted, false);
 
       pending[0].resolve(editor);
       await older;
-      expect(select).not.toHaveBeenCalled();
+      assert.equal(select.mock.callCount(), 0);
       pending[1].resolve(editor);
       await newer;
-      expect(select).toHaveBeenCalledTimes(1);
-      expect(
+      assert.equal(select.mock.callCount(), 1);
+      assert.equal(
         editor.getSelectedBufferRange().isEqual([
           [0, 0],
           [0, 5],
         ]),
-      ).toBeTrue();
-      expect(editor.getSelectedText()).toBe("hello");
+        true,
+      );
+      assert.equal(editor.getSelectedText(), "hello");
     });
 
-    it("reveals the results once for each handled boundary command without scrolling", async () => {
+    it("reveals the results once for each handled boundary command without scrolling", async (t) => {
       editor.setCursorBufferPosition([0, 2]);
       const panel = await showPanel();
       lumine.commands.dispatch(panel.element, "core:move-down");
       lumine.commands.dispatch(panel.element, "core:move-down");
-      expect(panel.activeElement.matches(".match-row")).toBeTrue();
+      assert.equal(panel.activeElement.matches(".match-row"), true);
       const index = panel.activeNavigationIndex;
       const scrollTop = panel.refs.results.scrollTop;
-      const reveal = spyOn(lumine.scrollbars, "reveal");
+      const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
 
       for (const command of ["core:move-left", "core:move-right"]) {
         lumine.commands.dispatch(panel.element, command);
-        expect(panel.activeNavigationIndex).toBe(index);
-        expect(panel.refs.results.scrollTop).toBe(scrollTop);
+        assert.equal(panel.activeNavigationIndex, index);
+        assert.equal(panel.refs.results.scrollTop, scrollTop);
       }
-      expect(reveal.calls.allArgs()).toEqual([[panel.refs.results], [panel.refs.results]]);
+      assert.deepEqual(
+        reveal.mock.calls.map((call) => call.arguments),
+        [[panel.refs.results], [panel.refs.results]],
+      );
 
-      reveal.calls.reset();
+      reveal.mock.resetCalls();
       lumine.commands.dispatch(panel.element, "core:move-up");
-      expect(reveal).toHaveBeenCalledOnceWith(panel.refs.results);
+      assert.deepEqual(
+        reveal.mock.calls.map((call) => call.arguments),
+        [[panel.refs.results]],
+      );
     });
 
-    it("does not signal navigation for rendering, copying, text or unhandled commands", async () => {
+    it("does not signal navigation for rendering, copying, text or unhandled commands", async (t) => {
       const panel = await showPanel();
-      const reveal = spyOn(lumine.scrollbars, "reveal");
-      const copy = spyOn(panel, "copyActiveLine").and.resolveTo();
+      const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
+      const copy = t.mock.method(panel, "copyActiveLine", async () => {});
       await etch.update(panel);
       lumine.commands.dispatch(panel.element, "core:copy");
       panel.element.dispatchEvent(new KeyboardEvent("keydown", { key: "q", bubbles: true }));
       lumine.commands.dispatch(panel.element, "unknown:navigation");
-      expect(copy).toHaveBeenCalledTimes(1);
-      expect(reveal).not.toHaveBeenCalled();
+      assert.equal(copy.mock.callCount(), 1);
+      assert.equal(reveal.mock.callCount(), 0);
     });
 
     for (const gesture of ["click", "confirm"]) {
-      it(`reports a reference once for ${gesture} using its original target`, async () => {
+      it(`reports a reference once for ${gesture} using its original target`, async (t) => {
         const panel = await showPanel();
         const row = Array.from(panel.element.querySelectorAll("li.match-row")).find(
           (candidate) => candidate.dataset.filePath === betaPath,
         );
         const position = [panel.refs.results.scrollTop, panel.refs.results.scrollLeft];
-        const open = spyOn(lumine.workspace, "open").and.resolveTo(editor);
-        const reveal = spyOn(lumine.scrollbars, "reveal").and.callFake(() => {
+        const open = t.mock.method(
+          lumine.workspace,
+          "open",
+          ((value) => () => {
+            return Promise.resolve(value);
+          })(editor),
+        );
+        const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {
           panel.activeNavigationIndex = -1;
           panel.groupedReferences = new Map();
         });
@@ -910,45 +953,52 @@ describe("find-references", () => {
         if (gesture === "click") row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
         else await lumine.commands.dispatch(panel.element, "core:confirm");
         await microtasks();
-        expect(reveal).toHaveBeenCalledOnceWith(panel.refs.results);
-        expect(open).toHaveBeenCalledTimes(1);
-        expect(open.calls.mostRecent().args[0]).toBe(betaPath);
-        expect(
+        assert.deepEqual(
+          reveal.mock.calls.map((call) => call.arguments),
+          [[panel.refs.results]],
+        );
+        assert.equal(open.mock.callCount(), 1);
+        assert.equal(open.mock.calls.at(-1).arguments[0], betaPath);
+        assert.equal(
           editor.getSelectedBufferRange().isEqual([
             [1, 4],
             [1, 9],
           ]),
-        ).toBeTrue();
-        expect([panel.refs.results.scrollTop, panel.refs.results.scrollLeft]).toEqual(position);
+          true,
+        );
+        assert.deepEqual([panel.refs.results.scrollTop, panel.refs.results.scrollLeft], position);
       });
     }
 
     for (const gesture of ["click", "confirm"]) {
-      it(`reports each group expansion and collapse once for ${gesture}`, async () => {
+      it(`reports each group expansion and collapse once for ${gesture}`, async (t) => {
         const panel = await showPanel();
         const header = panel.element.querySelector(".path-row");
         const index = Number(header.dataset.navigationIndex);
         panel.activeNavigationIndex = index;
-        const reveal = spyOn(lumine.scrollbars, "reveal");
+        const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
         for (const collapsed of [true, false]) {
-          reveal.calls.reset();
+          reveal.mock.resetCalls();
           if (gesture === "click")
             panel
               .elementAtIndex(index)
               .dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
           else await lumine.commands.dispatch(panel.element, "core:confirm");
           await microtasks();
-          expect(panel.collapsedIndices.has(index)).toBe(collapsed);
-          expect(reveal).toHaveBeenCalledOnceWith(panel.refs.results);
+          assert.equal(panel.collapsedIndices.has(index), collapsed);
+          assert.deepEqual(
+            reveal.mock.calls.map((call) => call.arguments),
+            [[panel.refs.results]],
+          );
         }
       });
     }
 
-    it("ignores empty confirmations, foreign rows, context clicks and pin changes", async () => {
+    it("ignores empty confirmations, foreign rows, context clicks and pin changes", async (t) => {
       const panel = await showPanel();
       const row = panel.element.querySelector(".match-row");
-      const reveal = spyOn(lumine.scrollbars, "reveal");
-      const open = spyOn(lumine.workspace, "open");
+      const reveal = t.mock.method(lumine.scrollbars, "reveal", () => {});
+      const open = t.mock.method(lumine.workspace, "open", () => {});
       panel.activeNavigationIndex = -1;
       await lumine.commands.dispatch(panel.element, "core:confirm");
       row.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
@@ -956,55 +1006,53 @@ describe("find-references", () => {
       panel.handleClick({ button: 0, target: foreign });
       panel.togglePinned();
       await microtasks();
-      expect(reveal).not.toHaveBeenCalled();
-      expect(open).not.toHaveBeenCalled();
+      assert.equal(reveal.mock.callCount(), 0);
+      assert.equal(open.mock.callCount(), 0);
     });
 
-    it("brings a reusable results panel forward through the workspace", async () => {
+    it("brings a reusable results panel forward through the workspace", async (t) => {
       editor.setCursorBufferPosition([0, 2]);
       const panel = await showPanel();
       const editorPane = lumine.workspace.paneForItem(editor);
       editorPane.activateItem(editor);
       editorPane.activate();
-      const open = spyOn(lumine.workspace, "open").and.callThrough();
+      const open = t.mock.method(lumine.workspace, "open");
 
-      expect(await showPanel()).toBe(panel);
-      expect(open.calls.mostRecent().args[0]).toBe(panel);
-      const signal = open.calls.mostRecent().args[1].signal;
-      expect(typeof signal.addEventListener).toBe("function");
-      expect(signal.aborted).toBe(true);
+      assert.equal(await showPanel(), panel);
+      assert.equal(open.mock.calls.at(-1).arguments[0], panel);
+      const signal = open.mock.calls.at(-1).arguments[1].signal;
+      assert.equal(typeof signal.addEventListener, "function");
+      assert.equal(signal.aborted, true);
     });
 
     it("filters core ignored names and refreshes the open panel when they change", async () => {
-      jasmine.useRealClock();
       const previous = lumine.config.get("core.ignoredNames");
       try {
         lumine.config.set("core.ignoredNames", ["beta.js"]);
         editor.setCursorBufferPosition([0, 2]);
         const panel = await showPanel();
 
-        expect(panel.element.querySelectorAll("li.list-nested-item").length).toBe(1);
-        expect(panel.element.querySelectorAll("li.match-row").length).toBe(2);
+        assert.equal(panel.element.querySelectorAll("li.list-nested-item").length, 1);
+        assert.equal(panel.element.querySelectorAll("li.match-row").length, 2);
 
         lumine.config.set("core.ignoredNames", []);
         await etch.getScheduler().getNextUpdatePromise();
-        expect(panel.groupedReferences.size).toBe(2);
-        expect(panel.element.querySelectorAll("li.list-nested-item").length).toBe(2);
-        expect(panel.element.querySelectorAll("li.match-row").length).toBe(3);
+        assert.equal(panel.groupedReferences.size, 2);
+        assert.equal(panel.element.querySelectorAll("li.list-nested-item").length, 2);
+        assert.equal(panel.element.querySelectorAll("li.match-row").length, 3);
       } finally {
         lumine.config.set("core.ignoredNames", previous);
       }
     });
 
-    it("does not bind a group icon after a queued result update and panel destruction share a frame", async () => {
-      jasmine.useRealClock();
+    it("does not bind a group icon after a queued result update and panel destruction share a frame", async (t) => {
       editor.setCursorBufferPosition([0, 2]);
       const panel = await showPanel();
       const icon = panel.element.querySelector(".reference-group-icon");
-      expect(icon.isConnected).toBe(true);
+      assert.equal(icon.isConnected, true);
       const applyTo = lumine.icons.applyTo.bind(lumine.icons);
       const bindings = [];
-      spyOn(lumine.icons, "applyTo").and.callFake((element, target, options) => {
+      t.mock.method(lumine.icons, "applyTo", (element, target, options) => {
         if (element === icon) {
           bindings.push({ attached: element.isConnected, destroyed: panel.destroyed });
         }
@@ -1019,10 +1067,10 @@ describe("find-references", () => {
       await lumine.views.getNextUpdatePromise();
       await destruction;
 
-      expect(panel.destroyed).toBe(true);
-      expect(icon.isConnected).toBe(false);
+      assert.equal(panel.destroyed, true);
+      assert.equal(icon.isConnected, false);
       // Keyboard selection changes just two classes and never rebinds an icon.
-      expect(bindings).toEqual([]);
+      assert.deepEqual(bindings, []);
     });
 
     it("does not open a panel when the provider resolves null", async () => {
@@ -1031,7 +1079,7 @@ describe("find-references", () => {
       addProvider(async () => null);
       editor.setCursorBufferPosition([0, 2]);
       const panel = await showPanel();
-      expect(panel).toBeUndefined();
+      assert.equal(panel, undefined);
     });
   });
 });

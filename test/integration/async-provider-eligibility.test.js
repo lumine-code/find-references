@@ -1,7 +1,9 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const removeTemporaryDirectory = require("./helpers/temporary-directory");
+const removeTemporaryDirectory = require("../helpers/temporary-directory");
 
 describe("Reference provider eligibility", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
@@ -11,10 +13,22 @@ describe("Reference provider eligibility", () => {
 
   let main, editor, root, previousPaths, leases;
 
-  beforeEach(async () => {
+  beforeEach(async (t) => {
     for (const method of ["openExternal", "openPath", "showItemInFolder", "openApplication"])
-      spyOn(lumine.shell, method).and.returnValue(Promise.resolve());
-    spyOn(lumine.application, "openWindow").and.returnValue(Promise.resolve());
+      t.mock.method(
+        lumine.shell,
+        method,
+        ((value) => () => {
+          return value;
+        })(Promise.resolve()),
+      );
+    t.mock.method(
+      lumine.application,
+      "openWindow",
+      ((value) => () => {
+        return value;
+      })(Promise.resolve()),
+    );
     lumine.config.set("find-references.autoHighlight", false);
     lumine.config.set("find-references.skipCurrentReference", false);
     previousPaths = lumine.project.getPaths();
@@ -22,7 +36,7 @@ describe("Reference provider eligibility", () => {
     fs.writeFileSync(path.join(root, "source.txt"), "one two\n");
     lumine.project.setPaths([root]);
     leases = [];
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     main = (await lumine.packages.activatePackage("find-references")).mainModule;
     editor = await lumine.workspace.open(path.join(root, "source.txt"));
     editor.setCursorBufferPosition([0, 1]);
@@ -42,8 +56,8 @@ describe("Reference provider eligibility", () => {
     main = editor = root = leases = null;
   });
 
-  function provide(supported, range) {
-    const find = jasmine.createSpy("find references").and.callFake(async () => ({
+  function provide(t, supported, range) {
+    const find = t.mock.fn(async () => ({
       symbolName: "owned symbol",
       references: [{ path: editor.getPath(), range }],
     }));
@@ -56,54 +70,43 @@ describe("Reference provider eligibility", () => {
     return find;
   }
 
-  it("skips an asynchronously unsupported provider and highlights the next eligible result", async () => {
-    const unsupported = provide(
-      async () => false,
-      [
-        [0, 4],
-        [0, 7],
-      ],
-    );
-    const supported = provide(
-      async () => true,
-      [
-        [0, 0],
-        [0, 3],
-      ],
-    );
+  it("skips an asynchronously unsupported provider and highlights the next eligible result", async (t) => {
+    const unsupported = provide(t, async () => false, [
+      [0, 4],
+      [0, 7],
+    ]);
+    const supported = provide(t, async () => true, [
+      [0, 0],
+      [0, 3],
+    ]);
     await main.manager.requestReferencesUnderCursor(true);
-    expect(unsupported).not.toHaveBeenCalled();
-    expect(supported.calls.count()).toBe(1);
-    expect(
+    assert.equal(unsupported.mock.callCount(), 0);
+    assert.equal(supported.mock.callCount(), 1);
+    assert.deepEqual(
       main
         .provideFindReferencesMarkers()
         .getMarkersForEditor(editor)
         .map((marker) => marker.getBufferRange().serialize()),
-    ).toEqual([
       [
-        [0, 0],
-        [0, 3],
+        [
+          [0, 0],
+          [0, 3],
+        ],
       ],
-    ]);
+    );
   });
 
-  it("retains first-match order for synchronous eligible providers", async () => {
-    const first = provide(
-      () => true,
-      [
-        [0, 0],
-        [0, 3],
-      ],
-    );
-    const second = provide(
-      () => true,
-      [
-        [0, 4],
-        [0, 7],
-      ],
-    );
+  it("retains first-match order for synchronous eligible providers", async (t) => {
+    const first = provide(t, () => true, [
+      [0, 0],
+      [0, 3],
+    ]);
+    const second = provide(t, () => true, [
+      [0, 4],
+      [0, 7],
+    ]);
     await main.manager.requestReferencesUnderCursor(true);
-    expect(first.calls.count()).toBe(1);
-    expect(second).not.toHaveBeenCalled();
+    assert.equal(first.mock.callCount(), 1);
+    assert.equal(second.mock.callCount(), 0);
   });
 });

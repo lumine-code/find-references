@@ -1,8 +1,10 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { Range, TextBuffer } = require("lumine");
-const removeTemporaryDirectory = require("./helpers/temporary-directory");
+const removeTemporaryDirectory = require("../helpers/temporary-directory");
 
 describe("find-references preview buffer ownership", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
@@ -19,10 +21,9 @@ describe("find-references preview buffer ownership", () => {
     return { promise, resolve };
   };
 
-  beforeEach(async () => {
-    jasmine.useRealClock();
+  beforeEach(async (t) => {
     await lumine.packages.activatePackage("find-references");
-    View = require("../lib/references-view");
+    View = require("../../lib/references-view");
     temporaryRoot = fs.realpathSync.native(os.tmpdir());
     directory = fs.realpathSync.native(
       fs.mkdtempSync(path.join(temporaryRoot, "references-cache-")),
@@ -42,7 +43,7 @@ describe("find-references preview buffer ownership", () => {
     loads = [];
     hold = new Map();
     const load = TextBuffer.load.bind(TextBuffer);
-    spyOn(TextBuffer, "load").and.callFake(async (...args) => {
+    t.mock.method(TextBuffer, "load", async (...args) => {
       const buffer = await load(...args);
       loads.push(buffer);
       const gate = hold.get(args[0]);
@@ -86,7 +87,7 @@ describe("find-references preview buffer ownership", () => {
   it("loads only the mounted groups of a large result and releases offscreen previews", async () => {
     const files = Array.from({ length: 500 }, (_, i) => path.join(directory, "group-" + i + ".js"));
     const gate = deferred();
-    TextBuffer.load.and.callFake(async (filePath) => {
+    TextBuffer.load.mock.mockImplementation(async (filePath) => {
       await gate.promise;
       const buffer = new TextBuffer({ text: "preview " + filePath });
       loads.push(buffer);
@@ -94,17 +95,17 @@ describe("find-references preview buffer ownership", () => {
     });
     const panel = createPanel(files);
     panel.refs.results.style.cssText = "height:180px;overflow:auto;flex:none";
-    jasmine.attachToDOM(panel.element);
+    globalThis.attachToDOM(panel.element);
     await conditionPromise(() => panel.cacheOwner.pending.size === 4);
-    expect(TextBuffer.load.calls.count()).toBe(4);
+    assert.equal(TextBuffer.load.mock.callCount(), 4);
     gate.resolve();
     await conditionPromise(() => panel.bufferCache.has(files[0]));
     const original = panel.bufferCache.get(files[0]);
     panel.moveTo(panel.lastNavigationIndex);
     await conditionPromise(() => panel.bufferCache.has(files.at(-1)));
-    expect(original.isDestroyed()).toBeTrue();
-    expect(panel.bufferCache.size).toBeLessThan(80);
-    expect(panel.activeElement.dataset.filePath).toBe(files.at(-1));
+    assert.equal(original.isDestroyed(), true);
+    assert.ok(panel.bufferCache.size < 80);
+    assert.equal(panel.activeElement.dataset.filePath, files.at(-1));
   });
 
   function openDraft(pane, filePath, text) {
@@ -115,68 +116,68 @@ describe("find-references preview buffer ownership", () => {
     return draft;
   }
 
-  it("refreshes once per shared buffer and releases its listeners with the last split", async () => {
+  it("refreshes once per shared buffer and releases its listeners with the last split", async (t) => {
     const first = await lumine.workspace.open(betaPath);
     const buffer = first.getBuffer().retain();
     try {
-      spyOn(buffer, "debouncedEmitDidStopChangingEvent");
-      const stops = spyOn(buffer, "onDidStopChanging").and.callThrough();
-      const modes = spyOn(buffer, "onDidChangeLanguageMode").and.callThrough();
-      const find = jasmine.createSpy("find references").and.resolveTo(null);
+      t.mock.method(buffer, "debouncedEmitDidStopChangingEvent", () => {});
+      const stops = t.mock.method(buffer, "onDidStopChanging");
+      const modes = t.mock.method(buffer, "onDidChangeLanguageMode");
+      const find = t.mock.fn(async () => null);
       const panel = createPanel([betaPath], { findReferencesAtPosition: find });
-      const stop = stops.calls.mostRecent();
-      const grammar = modes.calls.mostRecent();
+      const stop = stops.mock.calls.at(-1);
+      const grammar = modes.mock.calls.at(-1);
       const second = first.copy();
       lumine.workspace.paneForItem(first).splitRight({ items: [second] });
-      expect(second.getBuffer()).toBe(buffer);
-      expect(panel.bufferCache.has(editor.getPath())).toBeFalse();
+      assert.equal(second.getBuffer(), buffer);
+      assert.equal(panel.bufferCache.has(editor.getPath()), false);
 
       buffer.append("first edit");
       buffer.emitDidStopChangingEvent();
-      expect(find).toHaveBeenCalledTimes(1);
-      expect(find.calls.first().args[0]).toBe(editor);
+      assert.equal(find.mock.callCount(), 1);
+      assert.equal(find.mock.calls.at(0).arguments[0], editor);
 
       first.destroy();
-      expect(stop.returnValue.disposed).toBeFalse();
-      expect(grammar.returnValue.disposed).toBeFalse();
+      assert.equal(stop.result.disposed, false);
+      assert.equal(grammar.result.disposed, false);
       buffer.append("second edit");
       buffer.emitDidStopChangingEvent();
-      expect(find).toHaveBeenCalledTimes(2);
+      assert.equal(find.mock.callCount(), 2);
 
       second.destroy();
-      expect(buffer.isDestroyed()).toBeFalse();
-      expect(stop.returnValue.disposed).toBeTrue();
-      expect(grammar.returnValue.disposed).toBeTrue();
+      assert.equal(buffer.isDestroyed(), false);
+      assert.equal(stop.result.disposed, true);
+      assert.equal(grammar.result.disposed, true);
       buffer.emitDidStopChangingEvent();
-      stop.args[0]();
-      expect(find).toHaveBeenCalledTimes(2);
+      stop.arguments[0]();
+      assert.equal(find.mock.callCount(), 2);
     } finally {
       buffer.release();
     }
   });
 
-  it("keeps the original source editor when its active split changes grammar", async () => {
+  it("keeps the original source editor when its active split changes grammar", async (t) => {
     const grammar = lumine.grammars.grammarForScopeName("text.plain");
     editor.setGrammar(grammar);
     const split = editor.copy();
     lumine.workspace.paneForItem(editor).splitRight({ items: [split] });
-    expect(lumine.workspace.getActiveTextEditor()).toBe(split);
-    const find = jasmine.createSpy("find references").and.resolveTo(null);
+    assert.equal(lumine.workspace.getActiveTextEditor(), split);
+    const find = t.mock.fn(async () => null);
     const panel = createPanel([editor.getPath()], { findReferencesAtPosition: find });
 
     split.setGrammar(lumine.grammars.nullGrammar);
-    expect(panel.references).toEqual([]);
-    expect(find).not.toHaveBeenCalled();
+    assert.deepEqual(panel.references, []);
+    assert.equal(find.mock.callCount(), 0);
     split.setGrammar(grammar);
-    expect(find).toHaveBeenCalledTimes(1);
-    expect(find.calls.first().args[0]).toBe(editor);
+    assert.equal(find.mock.callCount(), 1);
+    assert.equal(find.mock.calls.at(0).arguments[0], editor);
     await panel.destroy();
     split.setGrammar(lumine.grammars.nullGrammar);
     split.setGrammar(grammar);
-    expect(find).toHaveBeenCalledTimes(1);
+    assert.equal(find.mock.callCount(), 1);
   });
 
-  it("updates a preview's grammar after the split that first presented it closes", async () => {
+  it("updates a preview's grammar after the split that first presented it closes", async (t) => {
     const first = await lumine.workspace.open(betaPath);
     const grammar = lumine.grammars.grammarForScopeName("text.plain");
     first.setGrammar(grammar);
@@ -184,28 +185,32 @@ describe("find-references preview buffer ownership", () => {
     const split = first.copy();
     lumine.workspace.paneForItem(first).splitRight({ items: [split] });
     first.destroy();
-    const refresh = spyOn(panel, "refresh");
+    const refresh = t.mock.method(panel, "refresh", () => {});
     split.setGrammar(lumine.grammars.nullGrammar);
-    expect(panel.bufferCache.get(betaPath)).toBeNull();
+    assert.equal(panel.bufferCache.get(betaPath), null);
     split.setGrammar(grammar);
-    expect(panel.bufferCache.get(betaPath)).toBe(split.getBuffer());
-    expect(refresh).not.toHaveBeenCalled();
+    assert.equal(panel.bufferCache.get(betaPath), split.getBuffer());
+    assert.equal(refresh.mock.callCount(), 0);
   });
 
-  it("keeps the replacement editor's results when the previous refresh replies late", async () => {
+  it("keeps the replacement editor's results when the previous refresh replies late", async (t) => {
     const result = deferred();
-    const find = jasmine.createSpy("find references").and.returnValue(result.promise);
+    const find = t.mock.fn(
+      ((value) => () => {
+        return value;
+      })(result.promise),
+    );
     const manager = { findReferencesAtPosition: find };
     const panel = createPanel([betaPath], manager);
     const originalMarker = panel.marker;
     const refresh = panel.refresh();
     let replacement;
     try {
-      const [source, position, { sourceRequest }] = find.calls.mostRecent().args;
-      expect(find).toHaveBeenCalledTimes(1);
-      expect(source).toBe(editor);
-      expect(position).toEqual(originalMarker.getBufferRange().start);
-      expect(sourceRequest.signal.aborted).toBeFalse();
+      const [source, position, { sourceRequest }] = find.mock.calls.at(-1).arguments;
+      assert.equal(find.mock.callCount(), 1);
+      assert.equal(source, editor);
+      assert.deepEqual(position, originalMarker.getBufferRange().start);
+      assert.equal(sourceRequest.signal.aborted, false);
       replacement = await lumine.workspace.open(gammaPath);
       const marker = replacement.markBufferRange([
         [0, 0],
@@ -218,28 +223,31 @@ describe("find-references preview buffer ownership", () => {
         references: current,
         symbolName: "replacement",
       });
-      expect(sourceRequest.signal.aborted).toBeTrue();
+      assert.equal(sourceRequest.signal.aborted, true);
 
       result.resolve({ references: references(betaPath), symbolName: "stale" });
       await refresh;
 
-      expect(originalMarker.isDestroyed()).toBe(true);
-      expect(panel.editor).toBe(replacement);
-      expect(panel.marker).toBe(marker);
-      expect(panel.references).toBe(current);
-      expect(panel.symbolName).toBe("replacement");
+      assert.equal(originalMarker.isDestroyed(), true);
+      assert.equal(panel.editor, replacement);
+      assert.equal(panel.marker, marker);
+      assert.equal(panel.references, current);
+      assert.equal(panel.symbolName, "replacement");
     } finally {
       result.resolve(null);
       await Promise.allSettled([refresh]);
     }
   });
 
-  it("keeps the current rows until the latest overlapping refresh returns", async () => {
+  it("keeps the current rows until the latest overlapping refresh returns", async (t) => {
     const older = deferred();
     const newer = deferred();
-    const find = jasmine
-      .createSpy("find references")
-      .and.returnValues(older.promise, newer.promise);
+    const find = t.mock.fn(
+      (
+        (values) => () =>
+          values.shift()
+      )([older.promise, newer.promise]),
+    );
     const panel = createPanel([betaPath], { findReferencesAtPosition: find });
     const initial = panel.references;
     const first = panel.refresh();
@@ -247,14 +255,14 @@ describe("find-references preview buffer ownership", () => {
     try {
       older.resolve({ references: references(gammaPath), symbolName: "early result" });
       await first;
-      expect(panel.references).toBe(initial);
-      expect(panel.symbolName).toBe("alpha");
+      assert.equal(panel.references, initial);
+      assert.equal(panel.symbolName, "alpha");
 
       const current = references(gammaPath);
       newer.resolve({ references: current, symbolName: "latest result" });
       await second;
-      expect(panel.references).toBe(current);
-      expect(panel.symbolName).toBe("latest result");
+      assert.equal(panel.references, current);
+      assert.equal(panel.symbolName, "latest result");
     } finally {
       older.resolve(null);
       newer.resolve(null);
@@ -273,8 +281,8 @@ describe("find-references preview buffer ownership", () => {
     gate.resolve();
     await flushMicrotasks();
 
-    expect(buffer.isDestroyed()).toBe(true);
-    expect(cache.has(betaPath)).toBe(false);
+    assert.equal(buffer.isDestroyed(), true);
+    assert.equal(cache.has(betaPath), false);
   });
 
   it("retires a replaced cache and destroys its late load without changing the latest previews", async () => {
@@ -289,11 +297,11 @@ describe("find-references preview buffer ownership", () => {
     gate.resolve();
     await flushMicrotasks();
 
-    expect(old.isDestroyed()).toBe(true);
-    expect(cache.has(betaPath)).toBe(false);
-    expect(panel.bufferCache.has(betaPath)).toBe(false);
-    expect(panel.bufferCache.get(gammaPath).lineForRow(0)).toBe("gamma preview");
-    expect(panel.symbolName).toBe("new symbol");
+    assert.equal(old.isDestroyed(), true);
+    assert.equal(cache.has(betaPath), false);
+    assert.equal(panel.bufferCache.has(betaPath), false);
+    assert.equal(panel.bufferCache.get(gammaPath).lineForRow(0), "gamma preview");
+    assert.equal(panel.symbolName, "new symbol");
   });
 
   it("releases completed owned previews when the cache changes or the view closes", async () => {
@@ -304,9 +312,9 @@ describe("find-references preview buffer ownership", () => {
     await conditionPromise(() => panel.bufferCache.has(gammaPath));
     const current = panel.bufferCache.get(gammaPath);
 
-    expect(old.isDestroyed()).toBe(true);
+    assert.equal(old.isDestroyed(), true);
     await panel.destroy();
-    expect(current.isDestroyed()).toBe(true);
+    assert.equal(current.isDestroyed(), true);
   });
 
   it("borrows live workspace buffers and preserves their unsaved text after close", async () => {
@@ -314,32 +322,38 @@ describe("find-references preview buffer ownership", () => {
     editor.setText("unsaved alpha\n");
     const panel = createPanel([editor.getPath()]);
 
-    expect(panel.bufferCache.get(editor.getPath())).toBe(borrowed);
+    assert.equal(panel.bufferCache.get(editor.getPath()), borrowed);
     await panel.destroy();
-    expect(borrowed.isDestroyed()).toBe(false);
-    expect(editor.getText()).toBe("unsaved alpha\n");
-    expect(loads.length).toBe(0);
+    assert.equal(borrowed.isDestroyed(), false);
+    assert.equal(editor.getText(), "unsaved alpha\n");
+    assert.ok(loads.length === 0);
   });
 
-  it("looks up each result path by index before and after the coalesced preview load", async () => {
+  it("looks up each result path by index before and after the coalesced preview load", async (t) => {
     const panel = createPanel([editor.getPath()]);
-    const scan = spyOn(lumine.workspace, "getTextEditors").and.callThrough();
-    const lookup = spyOn(lumine.workspace, "getTextEditorsForPath").and.callThrough();
+    const scan = t.mock.method(lumine.workspace, "getTextEditors");
+    const lookup = t.mock.method(lumine.workspace, "getTextEditorsForPath");
     await panel.update({ references: references(betaPath, gammaPath, gammaPath) });
     await conditionPromise(
       () => panel.bufferCache.has(betaPath) && panel.bufferCache.has(gammaPath),
     );
 
-    expect(scan).not.toHaveBeenCalled();
-    expect(lookup.calls.allArgs().filter(([file]) => file === betaPath)).toEqual([
-      [betaPath, { exact: true }],
-      [betaPath, { exact: true }],
-    ]);
-    expect(lookup.calls.allArgs().filter(([file]) => file === gammaPath)).toEqual([
-      [gammaPath, { exact: true }],
-      [gammaPath, { exact: true }],
-    ]);
-    expect(TextBuffer.load).toHaveBeenCalledTimes(2);
+    assert.equal(scan.mock.callCount(), 0);
+    assert.deepEqual(
+      lookup.mock.calls.map((call) => call.arguments).filter(([file]) => file === betaPath),
+      [
+        [betaPath, { exact: true }],
+        [betaPath, { exact: true }],
+      ],
+    );
+    assert.deepEqual(
+      lookup.mock.calls.map((call) => call.arguments).filter(([file]) => file === gammaPath),
+      [
+        [gammaPath, { exact: true }],
+        [gammaPath, { exact: true }],
+      ],
+    );
+    assert.equal(TextBuffer.load.mock.callCount(), 2);
   });
 
   it("picks the destination window's draft after the panel moves", async () => {
@@ -351,12 +365,12 @@ describe("find-references preview buffer ownership", () => {
     const remoteDraft = openDraft(destination, betaPath, "remote draft");
     const panel = createPanel([betaPath]);
     await workspace.open(panel, { pane: sourcePane });
-    expect(panel.bufferCache.get(betaPath)).toBe(mainDraft.getBuffer());
+    assert.equal(panel.bufferCache.get(betaPath), mainDraft.getBuffer());
 
     await workspace.movePaneItem(panel, { targetPane: destination });
 
-    expect(panel.bufferCache.get(betaPath)).toBe(remoteDraft.getBuffer());
-    expect(TextBuffer.load).not.toHaveBeenCalled();
+    assert.equal(panel.bufferCache.get(betaPath), remoteDraft.getBuffer());
+    assert.equal(TextBuffer.load.mock.callCount(), 0);
   });
 
   it("uses the panel window for a live draft opened while its disk load is pending", async () => {
@@ -377,9 +391,9 @@ describe("find-references preview buffer ownership", () => {
       gate.resolve();
       await conditionPromise(() => panel.bufferCache.has(betaPath));
 
-      expect(panel.bufferCache.get(betaPath)).toBe(local.getBuffer());
-      expect(owned.isDestroyed()).toBeTrue();
-      expect(TextBuffer.load).toHaveBeenCalledTimes(1);
+      assert.equal(panel.bufferCache.get(betaPath), local.getBuffer());
+      assert.equal(owned.isDestroyed(), true);
+      assert.equal(TextBuffer.load.mock.callCount(), 1);
     } finally {
       gate.resolve();
     }
@@ -396,11 +410,11 @@ describe("find-references preview buffer ownership", () => {
     gate.resolve();
     await flushMicrotasks();
 
-    expect(panel.bufferCache.get(betaPath)).toBe(current.getBuffer());
-    expect(preview.isDestroyed()).toBe(true);
+    assert.equal(panel.bufferCache.get(betaPath), current.getBuffer());
+    assert.equal(preview.isDestroyed(), true);
     await panel.destroy();
-    expect(current.isDestroyed()).toBe(false);
-    expect(current.getText()).toBe("unsaved beta\n");
+    assert.equal(current.isDestroyed(), false);
+    assert.equal(current.getText(), "unsaved beta\n");
   });
 
   it("preserves an owned preview adopted by an actual workspace editor", async () => {
@@ -409,11 +423,11 @@ describe("find-references preview buffer ownership", () => {
     const buffer = panel.bufferCache.get(betaPath);
     const adopted = lumine.workspace.buildTextEditor({ buffer });
     await lumine.workspace.open(adopted);
-    expect(buffer.hasMultipleEditors()).toBe(false);
+    assert.equal(buffer.hasMultipleEditors(), false);
     await panel.destroy();
 
-    expect(buffer.isDestroyed()).toBe(false);
-    expect(adopted.getText()).toBe("beta preview\n");
+    assert.equal(buffer.isDestroyed(), false);
+    assert.equal(adopted.getText(), "beta preview\n");
   });
 
   it("coalesces simultaneous completion requests for the same cache path", async () => {
@@ -426,26 +440,26 @@ describe("find-references preview buffer ownership", () => {
     await completion;
     await flushMicrotasks();
 
-    expect(TextBuffer.load).toHaveBeenCalledTimes(1);
-    expect(panel.bufferCache.get(betaPath).isDestroyed()).toBe(false);
+    assert.equal(TextBuffer.load.mock.callCount(), 1);
+    assert.equal(panel.bufferCache.get(betaPath).isDestroyed(), false);
   });
 
-  it("silently skips copying without creating another origin or preview buffer", async () => {
+  it("silently skips copying without creating another origin or preview buffer", async (t) => {
     const source = createPanel([betaPath, gammaPath]);
     await lumine.workspace.open(source);
     await conditionPromise(() => source.bufferCache.has(betaPath));
     const sourceBuffer = source.bufferCache.get(betaPath);
     const count = editor.getBuffer().getMarkerCount();
     const panes = lumine.workspace.getPanes();
-    const warnings = spyOn(lumine.notifications, "addWarning");
-    const errors = spyOn(lumine.notifications, "addError");
-    expect(await lumine.workspace.copyPaneItem(source, { splitDirection: "right" })).toBeNull();
-    expect(editor.getBuffer().getMarkerCount()).toBe(count);
-    expect(source.bufferCache.get(betaPath)).toBe(sourceBuffer);
-    expect(sourceBuffer.isDestroyed()).toBe(false);
-    expect(lumine.workspace.getPanes()).toEqual(panes);
-    expect(warnings).not.toHaveBeenCalled();
-    expect(errors).not.toHaveBeenCalled();
+    const warnings = t.mock.method(lumine.notifications, "addWarning", () => {});
+    const errors = t.mock.method(lumine.notifications, "addError", () => {});
+    assert.equal(await lumine.workspace.copyPaneItem(source, { splitDirection: "right" }), null);
+    assert.equal(editor.getBuffer().getMarkerCount(), count);
+    assert.equal(source.bufferCache.get(betaPath), sourceBuffer);
+    assert.equal(sourceBuffer.isDestroyed(), false);
+    assert.deepEqual(lumine.workspace.getPanes(), panes);
+    assert.equal(warnings.mock.callCount(), 0);
+    assert.equal(errors.mock.callCount(), 0);
   });
 
   it("retires separate query panels and their pending origins with their manager", async () => {
@@ -454,7 +468,7 @@ describe("find-references preview buffer ownership", () => {
     const second = createPanel([gammaPath], manager);
     await lumine.workspace.open(first);
     await lumine.workspace.open(second);
-    expect(first.getSingletonKey()).not.toBe(second.getSingletonKey());
+    assert.notEqual(first.getSingletonKey(), second.getSingletonKey());
     const pendingURI = View.nextUri();
     const marker = editor.markBufferRange([
       [0, 0],
@@ -462,12 +476,12 @@ describe("find-references preview buffer ownership", () => {
     ]);
     View.setReferences(pendingURI, { manager, marker });
     manager.dispose();
-    expect(first.isDestroyed()).toBe(true);
-    expect(second.isDestroyed()).toBe(true);
-    expect(marker.isDestroyed()).toBe(true);
-    expect(View.instances.has(first.uri)).toBe(false);
-    expect(View.instances.has(second.uri)).toBe(false);
-    expect(View.pendingContexts.has(pendingURI)).toBe(false);
+    assert.equal(first.isDestroyed(), true);
+    assert.equal(second.isDestroyed(), true);
+    assert.equal(marker.isDestroyed(), true);
+    assert.equal(View.instances.has(first.uri), false);
+    assert.equal(View.instances.has(second.uri), false);
+    assert.equal(View.pendingContexts.has(pendingURI), false);
   });
 
   it("moves a result panel with its original tracked marker and independent resource key", async () => {
@@ -477,9 +491,9 @@ describe("find-references preview buffer ownership", () => {
     const root = source.element;
     const key = source.getSingletonKey();
     const moved = await lumine.workspace.movePaneItem(source, { splitDirection: "right" });
-    expect(moved.item).toBe(source);
-    expect(source.marker).toBe(marker);
-    expect(source.element).toBe(root);
-    expect(source.getSingletonKey()).toBe(key);
+    assert.equal(moved.item, source);
+    assert.equal(source.marker, marker);
+    assert.equal(source.element, root);
+    assert.equal(source.getSingletonKey(), key);
   });
 });

@@ -1,7 +1,9 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const removeTemporaryDirectory = require("./helpers/temporary-directory");
+const removeTemporaryDirectory = require("../helpers/temporary-directory");
 
 describe("References for a pending document identity", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
@@ -10,12 +12,12 @@ describe("References for a pending document identity", () => {
   });
 
   let main, editor, preview, scratch, temporary, lease, finish, started;
-  beforeEach(async () => {
-    jasmine.useRealClock();
+  beforeEach(async (t) => {
     for (const method of ["openExternal", "openPath", "showItemInFolder", "openApplication"])
-      if (!jasmine.isSpy(lumine.shell[method])) spyOn(lumine.shell, method).and.resolveTo();
-    if (!jasmine.isSpy(lumine.application.openWindow))
-      spyOn(lumine.application, "openWindow").and.resolveTo();
+      if (!(typeof lumine.shell[method]?.mock?.callCount === "function"))
+        t.mock.method(lumine.shell, method, async () => {});
+    if (!(typeof lumine.application.openWindow?.mock?.callCount === "function"))
+      t.mock.method(lumine.application, "openWindow", async () => {});
     if (lumine.packages.isPackageLoaded("find-references"))
       await lumine.packages.unloadPackage("find-references");
     temporary = fs.realpathSync.native(os.tmpdir());
@@ -25,7 +27,7 @@ describe("References for a pending document identity", () => {
     lumine.project.setPaths([scratch]);
     lumine.config.set("find-references.autoHighlight", false);
     lumine.config.set("find-references.skipCurrentReference", false);
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     editor = await lumine.workspace.open(path.join(scratch, "source.txt"));
     preview = await lumine.workspace.open(path.join(scratch, "preview.txt"), { split: "right" });
     lumine.workspace.paneForItem(editor).activate();
@@ -55,7 +57,7 @@ describe("References for a pending document identity", () => {
     if (kind === "grammar") {
       await lumine.packages.activatePackage("language-javascript");
       editor.setGrammar(lumine.grammars.grammarForScopeName("source.js"));
-      expect(editor.getGrammar().scopeName).toBe("source.js");
+      assert.equal(editor.getGrammar().scopeName, "source.js");
     }
   }
   function change(kind) {
@@ -92,23 +94,23 @@ describe("References for a pending document identity", () => {
       const text = editor.getText(),
         position = editor.getCursorBufferPosition().copy();
       await resolve("highlight", () => change(kind));
-      expect(editor.getText()).toBe(text);
-      expect(editor.getCursorBufferPosition()).toEqual(position);
-      expect(main.provideFindReferencesMarkers().getMarkersForEditor(preview).length).toBe(0);
+      assert.equal(editor.getText(), text);
+      assert.deepEqual(editor.getCursorBufferPosition(), position);
+      assert.ok(main.provideFindReferencesMarkers().getMarkersForEditor(preview).length === 0);
     });
   }
   for (const kind of ["path", "grammar", "text"]) {
     it(`does not open a stale panel after its ${kind} changes while the provider is pending`, async () => {
       await prepare(kind);
       await resolve("show-panel", () => change(kind));
-      expect(panels().length).toBe(0);
+      assert.ok(panels().length === 0);
     });
   }
   it("keeps a captured panel position when only the cursor moves", async () => {
     const original = editor.getCursorBufferPosition().copy();
     await resolve("show-panel", () => editor.setCursorBufferPosition([0, 4]));
-    expect(panels().length).toBe(1);
-    expect(panels()[0].marker.getBufferRange().start).toEqual(original);
-    expect(panels()[0].getTitle()).toBe("References: obsolete");
+    assert.equal(panels().length, 1);
+    assert.deepEqual(panels()[0].marker.getBufferRange().start, original);
+    assert.equal(panels()[0].getTitle(), "References: obsolete");
   });
 });

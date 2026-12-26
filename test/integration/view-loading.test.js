@@ -1,8 +1,10 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
-const removeTemporaryDirectory = require("./helpers/temporary-directory");
+const removeTemporaryDirectory = require("../helpers/temporary-directory");
 
 function deferred() {
   let resolve;
@@ -23,7 +25,7 @@ describe("Find References native results view", () => {
     lumine.config.set("find-references.autoHighlight", false);
     lumine.config.set("find-references.skipCurrentReference", false);
     lumine.config.set("find-references.ignoreThreshold", 0);
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "reference-view-import-"));
     const filePath = path.join(directory, "symbol.txt");
     fs.writeFileSync(filePath, "symbol\n");
@@ -66,64 +68,70 @@ describe("Find References native results view", () => {
       })));
     `;
     const output = execFileSync(process.execPath, ["-e", source], {
-      cwd: path.resolve(__dirname, ".."),
+      cwd: path.resolve(__dirname, "../.."),
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
       windowsHide: true,
       encoding: "utf8",
     });
-    expect(JSON.parse(output.trim())).toEqual([]);
+    assert.deepEqual(JSON.parse(output.trim()), []);
   });
 
-  it("highlights references without requesting the panel view", async () => {
-    const loading = spyOn(manager, "loadView").and.callThrough();
+  it("highlights references without requesting the panel view", async (t) => {
+    const loading = t.mock.method(manager, "loadView");
     await manager.requestReferencesUnderCursor(true);
-    expect(main.provideFindReferencesMarkers().getMarkersForEditor(editor).length).toBe(1);
-    expect(loading).not.toHaveBeenCalled();
+    assert.equal(main.provideFindReferencesMarkers().getMarkersForEditor(editor).length, 1);
+    assert.equal(loading.mock.callCount(), 0);
   });
 
-  it("shares native JSX imports and keeps the CommonJS view constructor", async () => {
-    const Loader = require("../lib/view-loader");
+  it("shares native JSX imports and keeps the CommonJS view constructor", async (t) => {
+    const Loader = require("../../lib/view-loader");
     const loader = new Loader();
-    const imported = spyOn(loader, "importView").and.callThrough();
+    const imported = t.mock.method(loader, "importView");
     const first = loader.load();
-    expect(loader.load()).toBe(first);
-    expect(await first).toBe(require("../lib/references-view"));
-    expect(imported).toHaveBeenCalledTimes(1);
+    assert.equal(loader.load(), first);
+    assert.equal(await first, require("../../lib/references-view"));
+    assert.equal(imported.mock.callCount(), 1);
   });
 
   for (const retire of ["package", "provider", "document"]) {
-    it(`releases pending origin markers and does not open a panel after its ${retire} retires during import`, async () => {
-      const View = require("../lib/references-view");
+    it(`releases pending origin markers and does not open a panel after its ${retire} retires during import`, async (t) => {
+      const View = require("../../lib/references-view");
       const importing = deferred();
       const started = deferred();
-      spyOn(manager, "loadView").and.callFake(() => {
+      t.mock.method(manager, "loadView", () => {
         started.resolve();
         return importing.promise;
       });
-      const opening = spyOn(lumine.workspace, "open").and.callThrough();
+      const opening = t.mock.method(lumine.workspace, "open");
       const pending = manager.requestReferencesForPanel();
       await started.promise;
       const marker = [...manager.pendingPanelMarkers][0];
-      expect(marker.isDestroyed()).toBe(false);
+      assert.equal(marker.isDestroyed(), false);
       if (retire === "package") await lumine.packages.deactivatePackage("find-references");
       else if (retire === "provider") providerLease.dispose();
       else editor.insertText("changed");
       importing.resolve(View);
       await pending;
-      expect(opening).not.toHaveBeenCalled();
-      expect(marker.isDestroyed()).toBe(true);
-      expect(manager.pendingPanelMarkers.size).toBe(0);
+      assert.equal(opening.mock.callCount(), 0);
+      assert.equal(marker.isDestroyed(), true);
+      assert.ok(manager.pendingPanelMarkers.size === 0);
     });
   }
 
-  it("cleans a failed view import and retries the next panel request", async () => {
+  it("cleans a failed view import and retries the next panel request", async (t) => {
     const nativeLoad = manager.loadView.bind(manager);
-    const loading = spyOn(manager, "loadView").and.rejectWith(new Error("temporary view failure"));
+    const loading = t.mock.method(
+      manager,
+      "loadView",
+      ((value) => () => {
+        return Promise.reject(value);
+      })(new Error("temporary view failure")),
+    );
     await manager.requestReferencesForPanel();
-    expect(manager.pendingPanelMarkers.size).toBe(0);
-    loading.and.callFake(nativeLoad);
+    assert.ok(manager.pendingPanelMarkers.size === 0);
+    loading.mock.mockImplementation(nativeLoad);
     const panel = await manager.requestReferencesForPanel();
-    expect(panel.constructor).toBe(require("../lib/references-view"));
-    expect(panel.manager).toBe(manager);
+    assert.equal(panel.constructor, require("../../lib/references-view"));
+    assert.equal(panel.manager, manager);
   });
 });

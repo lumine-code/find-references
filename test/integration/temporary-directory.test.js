@@ -1,14 +1,15 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const removeTemporaryDirectory = require("./helpers/temporary-directory");
+const removeTemporaryDirectory = require("../helpers/temporary-directory");
 
 describe("Reference fixture retirement", () => {
   let directory;
 
   beforeEach(() => {
-    jasmine.useRealClock();
     directory = fs.mkdtempSync(
       path.join(fs.realpathSync.native(os.tmpdir()), "reference-cleanup-"),
     );
@@ -26,9 +27,12 @@ describe("Reference fixture retirement", () => {
       handle.dispose();
       await removeTemporaryDirectory(directory);
       await handle.closed;
-      expect(fs.existsSync(directory)).toBe(false);
+      assert.equal(fs.existsSync(directory), false);
       const diagnostics = await lumine.fileWatchClient.diagnostics();
-      expect(diagnostics.subscriptions.some((watch) => watch.path === directory)).toBe(false);
+      assert.equal(
+        diagnostics.subscriptions.some((watch) => watch.path === directory),
+        false,
+      );
     } finally {
       handle.dispose();
       await handle.closed;
@@ -36,38 +40,45 @@ describe("Reference fixture retirement", () => {
   });
 
   it("refuses to remove the shared temporary root", async () => {
-    await expectAsync(removeTemporaryDirectory(os.tmpdir())).toBeRejectedWithError(
-      "Reference fixture cleanup escaped its private temporary root",
+    await assert.rejects(
+      removeTemporaryDirectory(os.tmpdir()),
+      (error) =>
+        error instanceof Error &&
+        error.message === "Reference fixture cleanup escaped its private temporary root",
     );
-    expect(fs.existsSync(directory)).toBe(true);
+    assert.equal(fs.existsSync(directory), true);
   });
 
   if (process.platform === "win32") {
-    it("waits for an actual exclusive Windows file handle to retire", async () => {
-      const lock = holdWindowsFile(path.join(directory, "source.txt"));
-      let pending;
-      try {
-        await lock.ready;
-        let settled = false;
-        pending = removeTemporaryDirectory(directory).then(
-          () => {
-            settled = true;
-            return null;
-          },
-          (error) => {
-            settled = true;
-            return error;
-          },
-        );
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(settled).toBe(false);
-        expect(fs.existsSync(directory)).toBe(true);
-      } finally {
-        await lock.release();
-      }
-      expect(await pending).toBeNull();
-      expect(fs.existsSync(directory)).toBe(false);
-    }, 15000);
+    it(
+      "waits for an actual exclusive Windows file handle to retire",
+      { timeout: 15000 },
+      async () => {
+        const lock = holdWindowsFile(path.join(directory, "source.txt"));
+        let pending;
+        try {
+          await lock.ready;
+          let settled = false;
+          pending = removeTemporaryDirectory(directory).then(
+            () => {
+              settled = true;
+              return null;
+            },
+            (error) => {
+              settled = true;
+              return error;
+            },
+          );
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          assert.equal(settled, false);
+          assert.equal(fs.existsSync(directory), true);
+        } finally {
+          await lock.release();
+        }
+        assert.equal(await pending, null);
+        assert.equal(fs.existsSync(directory), false);
+      },
+    );
   }
 });
 
