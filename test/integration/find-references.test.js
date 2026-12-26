@@ -45,9 +45,13 @@ describe("find-references", () => {
     await microtasks();
   });
 
-  afterEach(async () => {
-    disposables.dispose();
-    await lumine.packages.deactivatePackage("find-references");
+  afterEach(async (t) => {
+    try {
+      disposables.dispose();
+      await lumine.packages.deactivatePackage("find-references");
+    } finally {
+      t.mock.timers.reset();
+    }
     for (const open of lumine.workspace.getTextEditors()) open.destroy();
     lumine.project.setPaths([]);
     await removeTemporaryDirectory(tempDir);
@@ -142,12 +146,16 @@ describe("find-references", () => {
   });
 
   describe("automatic highlighting", () => {
-    let tick;
-    beforeEach((t) => {
+    function startHighlightClock(t) {
+      // Opening the fixture scheduled an initial lookup on the real clock.
+      // Only the subsequent cursor movements belong to the test clock.
+      clearTimeout(mainModule.manager.cursorMoveTimer);
       t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-      tick = (ms) => t.mock.timers.tick(ms);
-    });
+      return (ms) => t.mock.timers.tick(ms);
+    }
+
     it("highlights references after the cursor rests and reports them via find-references.markers", async (t) => {
+      const tick = startHighlightClock(t);
       const findReferences = t.mock.fn(async () => makeResult());
       addProvider(findReferences);
       const marks = mainModule.provideFindReferencesMarkers();
@@ -195,27 +203,32 @@ describe("find-references", () => {
       editor.setCursorBufferPosition([1, 0]);
       assert.deepEqual(marks.getMarkersForEditor(editor), markers);
       assert.equal(changed.mock.callCount(), 0);
+
+      tick(delay);
+      await microtasks();
+      assert.equal(marks.getMarkersForEditor(editor).length, 2);
     });
 
     function addDeferredProvider(t) {
+      const tick = startHighlightClock(t);
       const requests = [];
       const findReferences = t.mock.fn(() => new Promise((resolve) => requests.push(resolve)));
       addProvider(findReferences);
-      return { requests, findReferences };
+      return { requests, findReferences, tick };
     }
 
     function startHighlightRequest(t) {
-      const { requests } = addDeferredProvider(t);
+      const { requests, tick } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
       tick(delay);
       assert.equal(requests.length, 1);
-      return { requests, marks };
+      return { requests, marks, tick };
     }
 
     it("keeps the same markers while moving within a symbol and awaiting the next result", async (t) => {
-      const { requests, findReferences } = addDeferredProvider(t);
+      const { requests, findReferences, tick } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
       const changed = t.mock.fn();
       disposables.add(marks.onDidChangeMarkers(changed));
@@ -249,7 +262,7 @@ describe("find-references", () => {
     });
 
     it("ignores an old result while the next cursor position is still debouncing", async (t) => {
-      const { requests, marks } = startHighlightRequest(t);
+      const { requests, marks, tick } = startHighlightRequest(t);
       requests[0](makeResult());
       await microtasks();
       const markers = marks.getMarkersForEditor(editor);
@@ -288,7 +301,7 @@ describe("find-references", () => {
     });
 
     it("does not replace a newer result with an older response", async (t) => {
-      const { requests, marks } = startHighlightRequest(t);
+      const { requests, marks, tick } = startHighlightRequest(t);
       editor.setCursorBufferPosition([1, 0]);
       tick(delay);
       requests[1]({
@@ -325,7 +338,7 @@ describe("find-references", () => {
       it(`clears prior highlights in every editor when the latest result is ${name}`, async (t) => {
         const betaEditor = await lumine.workspace.open(betaPath, { split: "right" });
         lumine.workspace.paneForItem(editor).activate();
-        const { requests } = addDeferredProvider(t);
+        const { requests, tick } = addDeferredProvider(t);
         const marks = mainModule.provideFindReferencesMarkers();
 
         editor.setCursorBufferPosition([0, 2]);
@@ -357,7 +370,7 @@ describe("find-references", () => {
       ["losing the active text editor", () => mainModule.manager.updateCurrentEditor(null)],
     ]) {
       it("clears highlights and ignores a pending result after " + reason, async (t) => {
-        const { requests, marks } = startHighlightRequest(t);
+        const { requests, marks, tick } = startHighlightRequest(t);
         requests[0](makeResult());
         await microtasks();
         assert.equal(marks.getMarkersForEditor(editor).length, 1);
@@ -368,11 +381,14 @@ describe("find-references", () => {
         requests[1](makeResult());
         await microtasks();
         assert.deepEqual(marks.getMarkersForEditor(editor), []);
+        // Let the edit's stop-changing notification settle on its own clock.
+        tick(editor.getBuffer().stoppedChangingDelay);
       });
     }
 
     it("ignores a result from the previously active editor", async (t) => {
       const { requests, marks } = startHighlightRequest(t);
+      t.mock.timers.reset();
       const betaEditor = await lumine.workspace.open(betaPath);
       requests[0](makeResult());
       await microtasks();
@@ -381,7 +397,7 @@ describe("find-references", () => {
     });
 
     it("ignores a result after the package has deactivated", async (t) => {
-      const { requests } = addDeferredProvider(t);
+      const { requests, tick } = addDeferredProvider(t);
       const manager = mainModule.manager;
 
       editor.setCursorBufferPosition([0, 2]);
@@ -394,7 +410,7 @@ describe("find-references", () => {
     });
 
     it("keeps highlights when a panel request supersedes a pending highlight request", async (t) => {
-      const { requests, findReferences } = addDeferredProvider(t);
+      const { requests, findReferences, tick } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
@@ -431,7 +447,7 @@ describe("find-references", () => {
     });
 
     it("keeps highlights when a panel refresh supersedes a pending highlight request", async (t) => {
-      const { requests, findReferences } = addDeferredProvider(t);
+      const { requests, findReferences, tick } = addDeferredProvider(t);
       const marks = mainModule.provideFindReferencesMarkers();
 
       editor.setCursorBufferPosition([0, 2]);
@@ -466,7 +482,8 @@ describe("find-references", () => {
       assert.equal(marks.getMarkersForEditor(editor)[0], markers[0]);
     });
 
-    it("highlights on command even when autoHighlight is disabled", async () => {
+    it("highlights on command even when autoHighlight is disabled", async (t) => {
+      const tick = startHighlightClock(t);
       lumine.config.set("find-references.autoHighlight", false);
       addProvider(async () => makeResult());
       const marks = mainModule.provideFindReferencesMarkers();
@@ -484,6 +501,7 @@ describe("find-references", () => {
     });
 
     it("does nothing when the provider resolves null", async (t) => {
+      const tick = startHighlightClock(t);
       const findReferences = t.mock.fn(() => Promise.resolve(null));
       addProvider(findReferences);
       const marks = mainModule.provideFindReferencesMarkers();
@@ -496,7 +514,8 @@ describe("find-references", () => {
       assert.equal(lumine.notifications.getNotifications().length, 0);
     });
 
-    it("shows one dismissable error notification when the provider rejects", async () => {
+    it("shows one dismissable error notification when the provider rejects", async (t) => {
+      const tick = startHighlightClock(t);
       addProvider(async () => {
         throw new Error("no can do");
       });
