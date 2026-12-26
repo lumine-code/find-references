@@ -5,10 +5,6 @@ const os = require("node:os");
 
 describe("Reference requests across a None round trip", () => {
   let manager, editor, grammar, lease;
-  const held = () => {
-    let resolve;
-    return { promise: new Promise((done) => (resolve = done)), resolve: (value) => resolve(value) };
-  };
   const flush = async () => {
     for (let index = 0; index < 12; index++) await Promise.resolve();
   };
@@ -46,7 +42,7 @@ describe("Reference requests across a None round trip", () => {
         lumine.grammars.assignGrammar(target, grammar);
         globalThis.attachToDOM(target.element);
       }
-      const eligibility = held();
+      const eligibility = Promise.withResolvers();
       let calls = 0;
       const provider = {
         isEditorSupported: () => (++calls === 1 ? eligibility.promise : true),
@@ -76,7 +72,7 @@ describe("Reference requests across a None round trip", () => {
   }
 
   it("drops an old provider result while a new request finishes before it", async (t) => {
-    const response = held();
+    const response = Promise.withResolvers();
     const find = t.mock.fn(
       globalThis.mockResult.sequence([response.promise, Promise.resolve(result("fresh"))]),
     );
@@ -97,7 +93,7 @@ describe("Reference requests across a None round trip", () => {
 
   it("discards a panel waiting for its view module through the same grammar round trip", async (t) => {
     const View = await manager.loadView();
-    const loading = held();
+    const loading = Promise.withResolvers();
     const load = t.mock.method(manager, "loadView", globalThis.mockResult.value(loading.promise));
     const marker = editor.markBufferPosition([0, 0]);
     const open = t.mock.method(lumine.workspace, "open");
@@ -127,7 +123,7 @@ describe("Reference requests across a None round trip", () => {
   });
 
   it("removes only the cancelled panel while a newer opening finishes before the old one", async (t) => {
-    const opening = held();
+    const opening = Promise.withResolvers();
     const realOpen = lumine.workspace.open.bind(lumine.workspace);
     let oldPanel;
     const open = t.mock.method(lumine.workspace, "open", async (...args) => {

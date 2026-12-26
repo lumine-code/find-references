@@ -6,12 +6,6 @@ const fs = require("node:fs");
 const os = require("node:os");
 const removeTemporaryDirectory = require("../helpers/temporary-directory");
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((accept) => (resolve = accept));
-  return { promise, resolve };
-}
-
 describe("Find References native results view", () => {
   // Analysis fixtures use a real grammar; None deliberately disables this package.
   beforeEach(async () => {
@@ -96,8 +90,8 @@ describe("Find References native results view", () => {
   for (const retire of ["package", "provider", "document"]) {
     it(`releases pending origin markers and does not open a panel after its ${retire} retires during import`, async (t) => {
       const View = require("../../lib/references-view");
-      const importing = deferred();
-      const started = deferred();
+      const importing = Promise.withResolvers();
+      const started = Promise.withResolvers();
       t.mock.method(manager, "loadView", () => {
         started.resolve();
         return importing.promise;
