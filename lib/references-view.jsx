@@ -853,7 +853,7 @@ module.exports = class ReferencesView {
       lumine.notifications.addError("Unable to copy the reference line", {
         detail:
           "This line exceeds the clipboard's JavaScript string limit. Copy a smaller range or save the source to a file.",
-        dismissable: true,
+        persistent: true,
       });
       return;
     }
@@ -862,7 +862,7 @@ module.exports = class ReferencesView {
     } catch (error) {
       lumine.notifications.addError("Unable to copy the reference line", {
         detail: error.message,
-        dismissable: true,
+        persistent: true,
       });
     }
   }
@@ -968,7 +968,7 @@ module.exports = class ReferencesView {
       if (current()) {
         lumine.notifications.addError("Unable to open the reference", {
           detail: error.message,
-          dismissable: true,
+          persistent: true,
         });
       }
     } finally {

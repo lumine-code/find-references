@@ -84,7 +84,7 @@ Provider selection is **first-match by registration order**, not by priority: th
 
 `isEditorSupported` is asked before every lookup, so keep it cheap — a grammar-scope comparison rather than a project scan.
 
-Returning `null` means no references are available and raises no notification. A **rejection** is different: it surfaces as a single dismissable error notification, so throw only when something genuinely went wrong.
+Returning `null` means no references are available and raises no notification. A **rejection** is different: it surfaces as a single persistent error notification, so throw only when something genuinely went wrong.
 
 Results drive both the references panel and the inline highlight of occurrences in the visible editors, so the ranges should be tight around the identifier rather than around the whole statement.
 

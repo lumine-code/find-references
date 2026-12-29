@@ -514,7 +514,7 @@ describe("find-references", () => {
       assert.equal(lumine.notifications.getNotifications().length, 0);
     });
 
-    it("shows one dismissable error notification when the provider rejects", async (t) => {
+    it("shows one persistent error notification when the provider rejects", async (t) => {
       const tick = startHighlightClock(t);
       addProvider(async () => {
         throw new Error("no can do");
@@ -526,7 +526,7 @@ describe("find-references", () => {
       let notifications = lumine.notifications.getNotifications();
       assert.equal(notifications.length, 1);
       assert.equal(notifications[0].getType(), "error");
-      assert.equal(notifications[0].isDismissable(), true);
+      assert.equal(notifications[0].isPersistent(), true);
       assert.equal(notifications[0].getOptions().detail, "no can do");
 
       // Repeated failures reuse the open notification instead of stacking.
