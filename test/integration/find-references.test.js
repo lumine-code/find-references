@@ -128,6 +128,23 @@ describe("find-references", () => {
     assert.equal(allocate.mock.callCount(), 0);
   });
 
+  it("keeps empty and cleared highlight layers out of subsequent keystrokes", async (t) => {
+    const manager = mainModule.manager;
+    manager.highlightReferences(editor, [], true);
+    assert.equal(manager.markerLayersForEditors.has(editor), false);
+    addProvider(async () => makeResult());
+    await manager.requestReferencesUnderCursor(true);
+    const layer = manager.markerLayersForEditors.get(editor);
+    assert.ok(layer.getMarkerCount() > 0);
+    editor.getBuffer().insert([1, 0], "first");
+    assert.equal(manager.getMarkersForEditor(editor).length, 0);
+    // The editor can inspect its layers independently when applying a
+    // buffer edit. Measure only the package's own invalidation work.
+    const clear = t.mock.method(manager, "clearHighlight");
+    editor.getBuffer().insert([1, 0], "second");
+    assert.equal(clear.mock.callCount(), 0);
+  });
+
   it("clears a retained None source and avoids previews of other None files", async () => {
     const grammar = editor.getGrammar();
     addProvider(() => makeResult());
@@ -631,6 +648,71 @@ describe("find-references", () => {
       await panel.setGroupCollapsed(0, false);
       panel.moveBy(1);
       assert.equal(panel.activeElement.matches(".match-row"), true);
+    });
+
+    it("filters once per distinct file and keeps mounted rows on pinning", async (t) => {
+      const panel = await showPanel();
+      const sample = panel.references[0];
+      const filter = t.mock.method(panel, "isPathIgnored");
+      await panel.update({ references: Array.from({ length: 5000 }, () => ({ ...sample })) });
+      assert.equal(filter.mock.callCount(), 1);
+      panel.moveTo(5000);
+      const before = panel.activeElement;
+      const project = t.mock.method(panel, "projectRows");
+      panel.togglePinned();
+      await etch.update(panel);
+      assert.equal(panel.overridable, false);
+      assert.equal(panel.activeElement, before);
+      assert.equal(project.mock.callCount(), 0);
+    });
+
+    it("moves the only selection from a remounted file header to a reference", async () => {
+      const panel = await showPanel();
+      panel.moveTo(0);
+      await panel.setGroupCollapsed(0, true);
+      await panel.setGroupCollapsed(0, false);
+      panel.moveBy(1);
+      const selected = panel.refs.results.querySelectorAll(".selected");
+      assert.equal(selected.length, 1);
+      assert.equal(selected[0], panel.activeElement);
+      panel.moveBy(-1);
+      assert.ok(panel.activeElement.parentElement.matches(".list-nested-item.selected"));
+    });
+
+    it("keeps file folds and the selected match when a live refresh repeats the result", async () => {
+      const panel = await showPanel();
+      const header = panel.headers.get(alphaPath);
+      await panel.setGroupCollapsed(header, true);
+      panel.moveTo(panel.headers.get(betaPath) + 1);
+      const before = panel.activeElement;
+      assert.ok(before.matches(".match-row"));
+      await panel.refresh();
+      assert.equal(panel.collapsedIndices.has(header), true);
+      assert.equal(panel.activeElement, before);
+      assert.equal(panel.activeElement.dataset.filePath, betaPath);
+      assert.equal(panel.refs.results.querySelectorAll(".selected").length, 1);
+    });
+
+    it("refreshes surrounding text without replacing an unchanged match", async () => {
+      const panel = await showPanel();
+      const before = referenceRow(panel, alphaPath);
+      editor.getBuffer().insert([0, 5], " new");
+      await panel.refresh();
+      await globalThis.waitForFrames(
+        () => before.querySelector(".preview").textContent === "hello new world",
+      );
+      assert.equal(referenceRow(panel, alphaPath), before);
+      assert.equal(before.querySelector(".match").textContent, "hello");
+    });
+
+    it("ignores an obsolete click between replacing results and painting them", async (t) => {
+      const panel = await showPanel();
+      const previous = referenceRow(panel, alphaPath);
+      const open = t.mock.method(lumine.workspace, "open", async () => null);
+      const update = panel.update({ references: panel.references.slice(1) });
+      click(previous);
+      await update;
+      assert.equal(open.mock.callCount(), 0);
     });
 
     it("keeps the active reference and folds with their files across service changes", async () => {

@@ -475,14 +475,22 @@ module.exports = class ReferencesView {
     const projectPaths = lumine.project.getPaths();
     const groups = new Map();
     const paths = new Set();
+    const excluded = new Set();
     for (const reference of this.references) {
       const { path } = reference;
-      if (!path) continue;
-      if (!projectPaths.some((projectPath) => descendsFrom(path, projectPath))) continue;
-      if (this.isPathIgnored(path)) continue;
-      paths.add(path);
+      if (!path || excluded.has(path)) continue;
       let group = groups.get(path);
-      if (!group) groups.set(path, (group = []));
+      if (!group) {
+        if (
+          !projectPaths.some((projectPath) => descendsFrom(path, projectPath)) ||
+          this.isPathIgnored(path)
+        ) {
+          excluded.add(path);
+          continue;
+        }
+        paths.add(path);
+        groups.set(path, (group = []));
+      }
       group.push(reference);
     }
     this.groupedReferences = groups;
@@ -494,6 +502,8 @@ module.exports = class ReferencesView {
       this.headers.set(file, index);
       index += references.length + 1;
     }
+    this.referenceCount = index - groups.size;
+    this.projectionDirty = true;
   }
 
   async refreshOrder() {
@@ -568,11 +578,13 @@ module.exports = class ReferencesView {
     // The disk load is independent of the window. Its completion will look
     // up live editors in the new window without restarting the load.
     this.completeBufferCache();
-    etch.update(this);
+    this.previewsDirty = true;
+    return etch.update(this);
   }
 
   replaceBufferCache() {
     const previous = this.cacheOwner;
+    this.previewsDirty = true;
     this.bufferCache = this.buildOpenBufferCache();
     this.cacheOwner = {
       cache: this.bufferCache,
@@ -696,7 +708,10 @@ module.exports = class ReferencesView {
         return pending;
       }),
     );
-    if (this.isCurrentCache(owner)) await etch.update(this);
+    if (this.isCurrentCache(owner)) {
+      this.previewsDirty = true;
+      await etch.update(this);
+    }
   }
 
   cancelRefresh() {
@@ -736,7 +751,19 @@ module.exports = class ReferencesView {
         !marker.getBufferRange().start.isEqual(position)
       )
         return;
-      await this.update(result);
+      // Providers normally return fresh objects even for an unrelated
+      // edit. Keep the reader's folds, selection and position in that
+      // case, but refresh previews against the current live buffers.
+      if (
+        result.symbolName === this.symbolName &&
+        result.references.length === this.references.length &&
+        result.references.every(
+          ({ path, range }, index) =>
+            path === this.references[index].path && range.isEqual(this.references[index].range),
+        )
+      ) {
+        await this.bindPreviewWindow(this.previewWindow);
+      } else await this.update(result);
     } finally {
       if (this.refreshRequest === request) this.refreshRequest = null;
       request.dispose();
@@ -780,13 +807,19 @@ module.exports = class ReferencesView {
       element: view.element,
       destroy: () => etch.destroySync(view),
       refreshPreview: () =>
-        view.update({ ...view.props, isSelected: this.activeNavigationIndex === navigationIndex }),
+        view.update({
+          ...view.props,
+          bufferCache: this.bufferCache,
+          isSelected: this.activeNavigationIndex === navigationIndex,
+        }),
     };
   }
 
   // Navigation IDs include collapsed references. Only the visible projection
   // has geometry, and it can be traversed independently of the mounted DOM.
   projectRows() {
+    this.projectionDirty = false;
+    this.previewsDirty = false;
     this.indexToReferenceMap.clear();
     const rows = [];
     for (const [filePath, group] of this.groupedReferences) {
@@ -811,7 +844,12 @@ module.exports = class ReferencesView {
   }
 
   writeAfterUpdate() {
-    if (!this.destroyed) this.projectRows();
+    if (this.destroyed) return;
+    if (this.projectionDirty) return this.projectRows();
+    if (this.previewsDirty) {
+      this.previewsDirty = false;
+      for (const entry of this.viewport.mounted.values()) entry.refreshPreview?.();
+    }
   }
 
   moveBy(delta) {
@@ -822,18 +860,20 @@ module.exports = class ReferencesView {
 
   setNavigationIndex(index) {
     // A delayed open must not take focus back after the user moves on.
-    if (index !== this.activeNavigationIndex) this.referenceOpen?.abort();
+    if (index !== this.activeNavigationIndex) {
+      this.referenceOpen?.abort();
+      this.activeElement?.closest("li")?.classList.remove("selected");
+    }
     this.activeNavigationIndex = index;
+    this.activeElement?.closest("li")?.classList.add("selected");
   }
 
   moveTo(index) {
     if (index < 0 || !this.viewport.items.length) return;
     this.scrollNavigation?.interrupt();
     const position = this.viewport.positions.get(index) ?? this.viewport.items.length - 1;
-    this.activeElement?.classList.remove("selected");
     this.setNavigationIndex(this.viewport.items[position].navigationIndex);
     this.viewport.reveal(position);
-    this.activeElement?.classList.add("selected");
   }
 
   collapseActive(isCollapsed) {
@@ -847,6 +887,8 @@ module.exports = class ReferencesView {
 
   setGroupCollapsed(navigationIndex, isCollapsed) {
     this.scrollNavigation?.interrupt();
+    if (this.collapsedIndices.has(navigationIndex) === isCollapsed) return Promise.resolve();
+    this.projectionDirty = true;
     if (isCollapsed) {
       this.collapsedIndices.add(navigationIndex);
     } else {
@@ -909,9 +951,7 @@ module.exports = class ReferencesView {
     const navigationIndex = Number(target.dataset.navigationIndex);
     if (!Number.isInteger(navigationIndex) || this.elementAtIndex(navigationIndex) !== target)
       return;
-    this.activeElement?.classList.remove("selected");
     this.setNavigationIndex(navigationIndex);
-    target.classList.add("selected");
     if (target.matches(".path-row")) {
       this.toggleGroup(navigationIndex);
     } else {
@@ -922,9 +962,14 @@ module.exports = class ReferencesView {
 
   // Bring the user to a reference, reusing an existing editor in this window.
   async openReference(filePath, rangeSpec) {
-    const references = this.groupedReferences.get(filePath);
-    if (this.destroyed || !references?.length) return;
-    const reference = references.find((ref) => ref.range.toString() === rangeSpec) ?? references[0];
+    const reference = this.indexToReferenceMap.get(this.activeNavigationIndex);
+    if (
+      this.destroyed ||
+      !reference ||
+      reference.path !== filePath ||
+      reference.range.toString() !== rangeSpec
+    )
+      return;
     const { range } = reference;
     const workspace = lumine.workspace;
     const pane = workspace.paneForItem(this);
@@ -1017,10 +1062,7 @@ module.exports = class ReferencesView {
   }
 
   render() {
-    let referenceCount = 0;
-    for (const references of this.groupedReferences.values()) {
-      referenceCount += references.length;
-    }
+    const referenceCount = this.referenceCount;
 
     return (
       <div
