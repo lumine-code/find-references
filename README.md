@@ -44,6 +44,7 @@ lumine-text-editor .highlight.find-references-reference .region {
 
 ## Services
 
+- `tree-view.sorting`: consumed to order reference groups by project and file while preserving the references within each file.
 - [`find-references.provider`](docs/find-references.provider.md): consumed to request the references to a symbol from providers such as IDE backend packages.
 - [`find-references.markers`](docs/find-references.markers.md): provided to report the reference occurrence markers currently highlighted in each editor.
 - `marker.layer`: provided to draw the reference occurrences on the editor's overview maps (scrollbar, minimap).

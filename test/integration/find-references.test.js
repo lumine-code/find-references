@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { CompositeDisposable, Icon } = require("lumine");
+const { CompositeDisposable, Disposable, Icon } = require("lumine");
 const etch = require("@lumine-code/etch");
 const removeTemporaryDirectory = require("../helpers/temporary-directory");
 let ReferencesView;
@@ -631,6 +631,30 @@ describe("find-references", () => {
       await panel.setGroupCollapsed(0, false);
       panel.moveBy(1);
       assert.equal(panel.activeElement.matches(".match-row"), true);
+    });
+
+    it("keeps the active reference and folds with their files across service changes", async () => {
+      editor.setCursorBufferPosition([2, 2]);
+      const panel = await showPanel();
+      const [first, second] = [...panel.groupedReferences.keys()];
+      const header = panel.headers.get(first);
+      await panel.setGroupCollapsed(header, true);
+      selectReference(panel, second);
+      const selected = panel.indexToReferenceMap.get(panel.activeNavigationIndex);
+      const lease = lumine.packages.serviceHub.provide("tree-view.sorting", "1.1.0", {
+        sortProjectPaths: async (paths) => paths.toReversed(),
+        onDidChange: () => new Disposable(),
+      });
+      disposables.add(lease);
+      await microtasks();
+      assert.equal(panel.viewport.items[0].filePath, second);
+      assert.equal(panel.indexToReferenceMap.get(panel.activeNavigationIndex), selected);
+      assert.equal(panel.viewport.items.at(-1).navigationIndex, header);
+      lease.dispose();
+      await microtasks();
+      assert.equal(panel.viewport.items[0].filePath, first);
+      assert.equal(panel.viewport.items[1].filePath, second);
+      assert.equal(panel.indexToReferenceMap.get(panel.activeNavigationIndex), selected);
     });
 
     it("renders grouped results and opens a reference on click", async (t) => {

@@ -251,6 +251,7 @@ module.exports = class ReferencesView {
     });
     this.subscriptions.add(this.viewport);
     this.projectRows();
+    void this.refreshOrder();
     this.element.addEventListener("focus", () => this.focus());
     if (this.pendingScrollTop !== undefined) {
       this.initialScrollFrame = new AnimationFrame();
@@ -303,7 +304,7 @@ module.exports = class ReferencesView {
           "core:move-down": () => this.moveBy(1),
           "core:move-left": () => this.collapseActive(true),
           "core:move-right": () => this.collapseActive(false),
-          "core:move-to-top": () => this.moveTo(0),
+          "core:move-to-top": () => this.moveTo(this.viewport.items[0]?.navigationIndex ?? -1),
           "core:move-to-bottom": () => this.moveTo(this.lastNavigationIndex),
         }),
         "core:confirm": (event) => {
@@ -352,6 +353,7 @@ module.exports = class ReferencesView {
       this.indexToReferenceMap.clear();
       this.collapsedIndices.clear();
       this.activeNavigationIndex = -1;
+      void this.refreshOrder();
     }
     if (changed) {
       this.replaceBufferCache();
@@ -372,6 +374,7 @@ module.exports = class ReferencesView {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.orderRequest?.abort();
     this.referenceOpen?.abort();
     this.cancelRefresh();
     this.retireBufferCache(this.cacheOwner);
@@ -484,6 +487,39 @@ module.exports = class ReferencesView {
     }
     this.groupedReferences = groups;
     this.paths = paths;
+    // Keep navigation and fold IDs independent of the order on screen.
+    this.headers = new Map();
+    let index = 0;
+    for (const [file, references] of groups) {
+      this.headers.set(file, index);
+      index += references.length + 1;
+    }
+  }
+
+  async refreshOrder() {
+    this.orderRequest?.abort();
+    const service = this.manager?.sorting?.current;
+    if (this.destroyed || this.paths.size < 2 || (!service && !this.orderRequest)) return;
+    const request = (this.orderRequest = new AbortController());
+    const paths = [...this.paths];
+    try {
+      const order = service
+        ? await service.sortProjectPaths(paths, { signal: request.signal })
+        : paths;
+      if (request.signal.aborted || service !== this.manager?.sorting?.current) return;
+      const groups = this.groupedReferences;
+      const previous = groups.keys();
+      if (order.every((file) => previous.next().value === file)) return;
+      this.groupedReferences = new Map(order.map((file) => [file, groups.get(file)]));
+      if (this.viewport) {
+        this.projectRows();
+        const active = this.viewport.positions.get(this.activeNavigationIndex);
+        if (active != null && this.element.contains(this.element.ownerDocument.activeElement))
+          this.viewport.reveal(active);
+      }
+    } catch (error) {
+      if (!request.signal.aborted) console.error("Unable to sort references", error);
+    }
   }
 
   isPathIgnored(filePath) {
@@ -753,9 +789,9 @@ module.exports = class ReferencesView {
   projectRows() {
     this.indexToReferenceMap.clear();
     const rows = [];
-    let index = 0;
     for (const [filePath, group] of this.groupedReferences) {
-      const header = index++;
+      const header = this.headers.get(filePath);
+      let index = header + 1;
       rows.push({ navigationIndex: header, filePath, count: group.length });
       if (this.collapsedIndices.has(header)) {
         if (
@@ -763,7 +799,6 @@ module.exports = class ReferencesView {
           this.activeNavigationIndex < index + group.length
         )
           this.setNavigationIndex(header);
-        index += group.length;
         continue;
       }
       for (const reference of group) {
@@ -771,7 +806,7 @@ module.exports = class ReferencesView {
         rows.push({ navigationIndex: index++, reference, filePath });
       }
     }
-    this.lastNavigationIndex = index - 1;
+    this.lastNavigationIndex = rows.at(-1)?.navigationIndex ?? -1;
     this.viewport.setItems(rows);
   }
 
