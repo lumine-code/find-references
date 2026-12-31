@@ -91,7 +91,6 @@ module.exports = [
     languageOptions: {
       ecmaVersion: "latest",
       sourceType: "commonjs",
-      // references-view.jsx authors its panel in JSX.
       parserOptions: { ecmaFeatures: { jsx: true } },
       globals: {
         ...globals.browser,

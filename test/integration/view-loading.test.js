@@ -58,7 +58,7 @@ describe("Find References native results view", () => {
       if (typeof main.provideFindReferencesMarkers !== "function") throw new Error("Missing service");
       console.log(JSON.stringify(Object.keys(require.cache).filter(file => {
         const normalized = file.replaceAll("\\\\", "/");
-        return normalized.endsWith("/references-view.jsx") || normalized.includes("/node_modules/@lumine-code/etch/");
+        return normalized.endsWith("/references-view.js") || normalized.includes("/node_modules/@lumine-code/etch/");
       })));
     `;
     const output = execFileSync(process.execPath, ["-e", source], {
@@ -77,7 +77,7 @@ describe("Find References native results view", () => {
     assert.equal(loading.mock.callCount(), 0);
   });
 
-  it("shares native JSX imports and keeps the CommonJS view constructor", async (t) => {
+  it("shares native view imports and keeps the CommonJS view constructor", async (t) => {
     const Loader = require("../../lib/view-loader");
     const loader = new Loader();
     const imported = t.mock.method(loader, "importView");
