@@ -36,6 +36,8 @@ lumine-text-editor .highlight.find-references-reference .region {
   position: relative;
   flex: 1;
   overflow: auto;
+  /* Match the host for independent scrolling without painting a translucent layer twice. */
+  background-color: rgb(from var(--pane-item-background-color) r g b / round(down, alpha, 1));
   padding-bottom: var(--ui-spacing);
 }
 
